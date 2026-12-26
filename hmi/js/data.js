@@ -2,7 +2,7 @@
    真实固件里这一层换成 Modbus/ADC 读取，其余代码不用改。 */
 
 const AHU = {
-  mode: 'RUN',                       // OFF | STANDBY | RUN | SANITIZE | FAULT
+  mode: 'STANDBY',                   // OFF | STANDBY | RUN | SANITIZE | PURGE | FAULT（上电进值班，不自动回原模式）
   comm: true,
   sp: { temp: 20, rh: 50, dp: 10, vfdStandby: 25 },
 
@@ -69,10 +69,14 @@ function tickAHU() {
   const running = AHU.mode === 'RUN';
   const standby = AHU.mode === 'STANDBY';
   const sanitize = AHU.mode === 'SANITIZE';
+  const purgingNow = AHU.mode === 'PURGE';
 
-  /* --- 风机：恒定送风量，不再承担压差 --- */
-  const targetVfd = standby ? sp.vfdStandby : running ? 43.0 : 0;
-  out.vfd += (targetVfd - out.vfd) * 0.06;
+  /* --- 风机：恒定送风量，不再承担压差；排残必须 50 Hz 才有动力换气（L-18） --- */
+  const targetVfd = purgingNow ? 50.0 : standby ? sp.vfdStandby : running ? 43.0 : 0;
+  /* 加/减速不对称：启停与密闭要求风机快速到位，否则密闭判据要等几分钟 */
+  const k = targetVfd > out.vfd ? 0.14 : (targetVfd === 0 ? 0.28 : 0.16);
+  out.vfd += (targetVfd - out.vfd) * k;
+  if (Math.abs(targetVfd - out.vfd) < 0.3) out.vfd = targetVfd;
   pv.airflow = Math.round(17840 * (out.vfd / 43.0) * (1 + (Math.random() - 0.5) * 0.008));
   pv.staticP = Math.round(618 * (out.vfd / 43.0) * (1 + (Math.random() - 0.5) * 0.005));
   pv.ach = +(pv.airflow / 600).toFixed(1);
@@ -147,27 +151,36 @@ function tickAHU() {
   pv.roomDP = +(pv.roomDP + dpErr * 0.05 + (Math.random() - 0.5) * 0.1).toFixed(1);
 
   /* --- 臭氧消毒 60 min → 自动进排残 30 min → 浓度达标回值班 --- */
-  const purging = AHU.mode === 'PURGE';
+  const purging = purgingNow;
   if (sanitize) {
+    /* 第一步密闭：三阀逐步关到 0，风机降到停（L-16） */
     out.freshDamper = Math.max(0, out.freshDamper - 6);
     out.returnDamper = Math.max(0, out.returnDamper - 6);
-    out.exhaustDamper = 0;
-    AHU.ozone.on = true;
-    if (AHU.ozone.phase !== 'sanitize') { AHU.ozone.phase = 'sanitize'; AHU.ozone.remain = 60 * 60; }
-    AHU.ozone.remain = Math.max(0, AHU.ozone.remain - 1);
-    pv.ozonePpm = Math.min(21.5, pv.ozonePpm + 0.06);
-    AHU.ozone.totalMin = (AHU.ozone.totalMin || 0) + 1 / 60;
-    if (AHU.ozone.remain === 0) {
-      AHU.mode = 'PURGE'; AHU.ozone.phase = 'purge'; AHU.ozone.on = false;
-      AHU.ozone.remain = 30 * 60;
+    out.exhaustDamper = Math.max(0, out.exhaustDamper - 6);
+    const sealed = out.freshDamper === 0 && out.returnDamper === 0 &&
+                   out.exhaustDamper === 0 && out.vfd < 1.0;
+    if (AHU.ozone.phase === 'closing') {
+      AHU.ozone.on = false;              /* 阀门没关严之前绝不投臭氧 */
+      AHU.ozone.remain = 60 * 60;
+      if (sealed) { AHU.ozone.phase = 'sanitize'; AHU.ozone.on = true; }
+    } else {
+      AHU.ozone.on = true;
+      AHU.ozone.remain = Math.max(0, AHU.ozone.remain - 1);
+      pv.ozonePpm = Math.min(21.5, pv.ozonePpm + 0.06);
+      AHU.ozone.totalMin = (AHU.ozone.totalMin || 0) + 1 / 60;
+      if (AHU.ozone.remain === 0) {
+        AHU.mode = 'PURGE'; AHU.ozone.phase = 'purge'; AHU.ozone.on = false;
+        AHU.ozone.remain = 30 * 60;
+      }
     }
   } else if (purging) {
+    /* 排残：新风全开 + 排风全开 + 风机 50 Hz（L-18） */
     out.freshDamper = Math.min(100, out.freshDamper + 8);
-    out.exhaustDamper = Math.min(60, out.exhaustDamper + 8);
+    out.exhaustDamper = Math.min(100, out.exhaustDamper + 8);
     out.returnDamper = Math.max(0, out.returnDamper - 8);
     AHU.ozone.on = false;
     AHU.ozone.remain = Math.max(0, AHU.ozone.remain - 1);
-    pv.ozonePpm = Math.max(0, pv.ozonePpm - 0.018);
+    pv.ozonePpm = Math.max(0, pv.ozonePpm - 0.018 * (out.vfd / 50));
     if (AHU.ozone.remain === 0 && pv.ozonePpm < 0.1) { AHU.mode = 'STANDBY'; AHU.ozone.phase = 'idle'; }
   } else {
     AHU.ozone.on = false;

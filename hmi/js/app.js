@@ -70,10 +70,11 @@ function renderChrome() {
   /* 消毒 / 排残阶段条：剩余时间、浓度、门禁状态必须常驻（W-14） */
   const oz = document.getElementById('oz-strip');
   if (AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE') {
+    const closing = AHU.mode === 'SANITIZE' && AHU.ozone.phase === 'closing';
     const mm = String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0');
     const ss = String(AHU.ozone.remain % 60).padStart(2, '0');
     oz.hidden = false;
-    oz.innerHTML = `<span class="lv">${AHU.mode === 'SANITIZE' ? '臭氧消毒中' : '排残中'}</span>
+    oz.innerHTML = `<span class="lv">${closing ? '关阀密闭中（未投臭氧）' : AHU.mode === 'SANITIZE' ? '臭氧消毒中' : '排残中 · 风机 50 Hz'}</span>
       <span>剩余 <b>${mm}:${ss}</b></span>
       <span>浓度 <b>${AHU.pv.ozonePpm.toFixed(2)} ppm</b></span>
       <span class="more">门禁已锁定 · &lt;0.1 ppm 才解锁</span>`;
@@ -114,6 +115,11 @@ function bindView() {
 /* ---- 交互：切模式 ---- */
 function setMode(mode) {
   if (mode === AHU.mode) return;
+  /* 消毒进行中禁止切模式（L-17）：臭氧发生器还在产气，切走就把残臭氧送进洁净区 */
+  if (AHU.mode === 'SANITIZE') {
+    modal('消毒进行中，不能切换模式', `臭氧发生器仍在运行，任何模式切换都会把残臭氧送进洁净区或走廊。<br>当前浓度 <b>${AHU.pv.ozonePpm.toFixed(2)} ppm</b>，消毒剩余 ${String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0')}:${String(AHU.ozone.remain % 60).padStart(2, '0')}。<br><br>必须等消毒结束，走完 30 min 排残，浓度降到 0.1 ppm 以下由系统自动放行。`, '知道了', null);
+    return;
+  }
   /* 排残未完成不允许切任何模式（E-105） */
   if (AHU.mode === 'PURGE') {
     modal('消毒进行中，不能切换模式', `消毒尚未结束后，必须先走完排残流程（消毒 60 min → 排残 30 min → 浓度达标）。<br>当前浓度 ${AHU.pv.ozonePpm.toFixed(2)} ppm，剩余 ${String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0')}:${String(AHU.ozone.remain % 60).padStart(2, '0')}。`, '知道了', null);
@@ -127,6 +133,7 @@ function setMode(mode) {
   if (mode === 'SANITIZE') {
     modal('确认进入臭氧消毒？', '进入后：风机停、新风阀与回风阀全关、臭氧发生器启动，浓度将升至 20 ppm 以上。<b style="color:#f87171">臭氧有毒，消毒期间任何人不得进入洁净区。</b>结束后自动进入排残 30 分钟，浓度降至 0.1 ppm 以下才能解除门禁。', '确认消毒', () => {
       AHU.mode = 'SANITIZE';
+      AHU.ozone.phase = 'closing';   /* 先关阀密闭，全关且风机停稳才投臭氧（L-16） */
       AHU.alarms.unshift({ code: 'E-000', name: '进入消毒模式', level: 3, time: new Date().toTimeString().slice(0, 8), acked: false, active: false });
       render(); renderChrome();
     }, { check: '我已确认洁净区无人、门禁已锁定' });
@@ -226,6 +233,17 @@ document.getElementById('alarm-strip').onclick = () => { location.hash = '#/alar
 
 /* 急停：长按触发，防误触。顶栏与总览主控区共用同一套逻辑 */
 function doEstop() {
+  /* 消毒或排残中点急停：臭氧已在外，不能直接回停机把状态清零，强制转排残（L-25） */
+  if (AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE') {
+    AHU.mode = 'PURGE';
+    AHU.ozone.phase = 'purge';
+    AHU.ozone.on = false;
+    AHU.ozone.remain = Math.min(AHU.ozone.remain || 30 * 60, 30 * 60);
+    AHU.alarms.unshift({ code: 'E-104', name: '现场急停 · 转排残', level: 1,
+      time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+    render(); renderChrome();
+    return;
+  }
   AHU.mode = 'OFF';
   AHU.alarms.unshift({ code: 'E-104', name: '现场急停', level: 1,
     time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
