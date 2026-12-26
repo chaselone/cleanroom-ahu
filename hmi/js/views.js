@@ -44,8 +44,10 @@ const V = {
        FAULT    : 只能去报警页复位，启动置灰并说明原因 */
     const M = AHU.mode;
     /* 与 app.js 的 allowedFrom() 同表，不各写一套（ds r2-Q3） */
-    const canStart   = allowedFrom(M, 'start');
-    const canStandby = allowedFrom(M, 'standby');
+    /* 动态 P0 条件（消防/防冻/检修门）必须一起参与置灰，否则「亮着但点了必被拒并跳 FAULT」 */
+    const p0Clear    = !startBlockReason();
+    const canStart   = allowedFrom(M, 'start') && p0Clear;
+    const canStandby = allowedFrom(M, 'standby') && p0Clear;
     const canStop    = allowedFrom(M, 'stop');
     const isFault    = M === 'FAULT';
     const ozFitted   = V.has('ozone', 'yes');
@@ -71,7 +73,7 @@ const V = {
       <div class="master-row">
         <button class="btn big mode run ${canStart ? 'on' : ''}" data-mode="RUN" ${canStart ? '' : 'disabled'} title="${faultTip}">启动</button>
         <button class="btn big mode standby ${M === 'STANDBY' ? 'cur' : ''}" data-mode="STANDBY" ${canStandby ? '' : 'disabled'}>值班</button>
-        <button class="btn big mode stop ${M === 'RUN' ? 'on' : ''}" data-mode="OFF" ${canStop ? '' : 'disabled'}>停止</button>
+        <button class="btn big mode stop ${M === 'RUN' ? 'on' : ''}" data-mode="OFF" ${canStop ? '' : 'disabled'}>${M === 'SANITIZE' ? '中止消毒' : M === 'PURGE' ? '结束排残' : '停止'}</button>
         <button class="btn big ozone ${ozFitted ? 'ready' : ''} ${M === 'SANITIZE' ? 'on' : ''}" data-mode="SANITIZE" ${canOzone || M === 'SANITIZE' ? '' : 'disabled'}>臭氧消毒${ozFitted ? (canOzone || M === 'SANITIZE' ? '' : ' · 需先停机') : ' · 未装配'}</button>
         <button class="btn big danger-soft" data-estop>急停<small>软停 · 长按 1 s</small></button>
       </div>
@@ -594,6 +596,11 @@ const V = {
 
     <div class="card">
       <div class="card-hd"><h2>活动报警</h2><span class="sp">未消除前不能清零</span></div>
+      ${AHU.mode === 'FAULT' ? '<div class="note" style="margin-bottom:10px;border-color:#7f1d1d">机组处于<b style="color:#f87171">故障</b>：把条件已消失的报警逐条复位后，机组会自动退回「停机」，再按「启动」重启。条件仍成立的报警不会被清掉。</div>' : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <button class="btn ghost" style="height:44px;min-height:44px" data-ack-all>全部确认</button>
+        <button class="btn primary" style="height:44px;min-height:44px" data-reset-all>确认并复位（条件已消失的）</button>
+      </div>
       <div style="display:flex;flex-direction:column;gap:8px">
         ${act.length ? act.map(item).join('') : '<div class="empty">当前无活动报警</div>'}
       </div>
@@ -804,9 +811,9 @@ const V = {
     <div class="card">
       <div class="card-hd"><h2>运行模式</h2><span class="sp">当前 ${modeName(AHU.mode)}</span></div>
       <div class="btn-row">
-        <button class="btn ${AHU.mode === 'RUN' ? 'primary' : ''}" data-mode="RUN">运行</button>
-        <button class="btn ${AHU.mode === 'STANDBY' ? 'primary' : ''}" data-mode="STANDBY">值班</button>
-        <button class="btn ${AHU.mode === 'OFF' ? 'primary' : ''}" data-mode="OFF">停止</button>
+        <button class="btn ${AHU.mode === 'RUN' ? 'primary' : ''}" data-mode="RUN" ${allowedFrom(AHU.mode, 'start') && !startBlockReason() ? '' : 'disabled'}>运行</button>
+        <button class="btn ${AHU.mode === 'STANDBY' ? 'primary' : ''}" data-mode="STANDBY" ${allowedFrom(AHU.mode, 'standby') && !startBlockReason() ? '' : 'disabled'}>值班</button>
+        <button class="btn ${AHU.mode === 'OFF' ? 'primary' : ''}" data-mode="OFF" ${allowedFrom(AHU.mode, 'stop') ? '' : 'disabled'}>停止</button>
         ${V.has('ozone', 'yes') ? '<button class="btn danger" data-mode="SANITIZE">消毒（需二次确认）</button>' : '<div class="note">本机组组态未配臭氧发生器，消毒入口已隐藏。</div>'}
       </div>
       <div class="note">
@@ -917,7 +924,7 @@ const V = {
 };
 
 function modeName(m) {
-  return { RUN: '运行', STANDBY: '值班', OFF: '停止', SANITIZE: '消毒', FAULT: '故障' }[m] || m;
+  return { RUN: '运行', STANDBY: '值班', OFF: '停止', SANITIZE: '消毒中', PURGE: '排残中', FAULT: '故障' }[m] || m;
 }
 function lvlName(l) {
   return { 1: '紧急', 2: '重要', 3: '一般' }[l] || '—';

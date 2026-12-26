@@ -435,3 +435,6 @@ a.jump:active{background:rgba(34,211,238,.15)}
 .oz-strip.ok{background:rgba(52,211,153,.08);border-color:rgba(52,211,153,.3);color:#c9f7e4}
 /* 页脚数据不新鲜 */
 .statusbar .stale{color:#fbbf24}
+
+/* 长按急停：触摸设备上禁止页面滚动/缩放抢手势（wb r2 P0-3） */
+.estop, .btn[data-estop] { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }

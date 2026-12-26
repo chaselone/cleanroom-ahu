@@ -91,7 +91,7 @@ function raiseAlarm(code, name, level, opts) {
   const same = AHU.alarms.filter((a) => a.code === code);
   const old = o.agg ? same[0] : same.find((a) => (a.key || (a.code + '|' + a.name)) === key);
   if (old) {
-    old.count = (old.count || 1) + 1;
+    if (!old.active) old.count = (old.count || 1) + 1;   /* wb r2 P1-2：count 记次数，不记秒数 */
     old.last = now;
     if (o.agg) {
       old.detail = o.detail || old.detail;       /* 聚合型：保留当前集合明细，名字跟着它走 */
@@ -100,7 +100,7 @@ function raiseAlarm(code, name, level, opts) {
     if (old.active) return false;
     old.active = true;
     old.acked = false;
-    old.latched = o.latched !== false;
+    old.latched = old.latched || (o.latched !== false);   /* wb r2 P1-2：人工复位过的条目不被重新锁存 */
     old.manual = !!(o.manual || old.manual);
     AHU.alarms.unshift(...AHU.alarms.splice(AHU.alarms.indexOf(old), 1));   /* 提到最前 */
     return true;
@@ -110,8 +110,12 @@ function raiseAlarm(code, name, level, opts) {
   return true;
 }
 /* 条件消失：清 active，保留 latched（等待复位） */
-function clearAlarmActive(code) {
-  AHU.alarms.forEach((a) => { if (a.code === code) a.active = false; });
+function clearAlarmActive(code, key) {
+  AHU.alarms.forEach((a) => {
+    if (a.code !== code) return;
+    if (key && a.key !== key) return;    /* wb r2 P1-13-2：按事件键清，别把同 code 的其它语义一起清掉 */
+    a.active = false;
+  });
 }
 /* 人工复位单条：条件已消失的才允许移除；条件仍在的只做确认 */
 function resetAlarm(code) {
@@ -121,13 +125,22 @@ function resetAlarm(code) {
     if (!a.active) a.latched = false;
   });
   AHU.alarms = AHU.alarms.filter((a) => a.active || a.latched);
+  leaveFaultIfClear();
+}
+/* 故障退出只能发生在「没有任何 active 报警」时；且必须由人操作复位触发，不自动 */
+function leaveFaultIfClear() {
+  if (AHU.mode === 'FAULT' && !AHU.alarms.some((a) => a.active)) {
+    AHU.mode = 'OFF'; AHU.ozone.phase = 'idle'; AHU.ozone.okT = 0;
+    return true;
+  }
+  return false;
 }
 /* 全复位：只清「条件已消失」的，条件仍成立的一条都不许清 */
 function resetAllAlarms() {
   AHU.alarms.forEach((a) => { if (!a.active) { a.latched = false; a.acked = true; } });
   AHU.alarms = AHU.alarms.filter((a) => a.active || a.latched);
   /* ds r2-Q3：FAULT 只有在「报警全清」之后才允许退回停机，否则故障态没有出口 */
-  if (AHU.mode === 'FAULT' && !AHU.alarms.some((a) => a.active)) { AHU.mode = 'OFF'; AHU.ozone.phase = 'idle'; }
+  leaveFaultIfClear();
 }
 
 
@@ -157,7 +170,9 @@ function startBlockReason() {
 /* 唯一的模式迁移表：界面按钮与 setMode() 共用同一张，不许各写一套（ds r2-Q3） */
 function allowedFrom(mode, key) {
   if (mode === 'FAULT') return false;                        /* 故障态只走报警页复位 */
-  if (mode === 'SANITIZE' || mode === 'PURGE') return false;  /* 消毒/排残期间三键全锁 */
+  /* wb r2 P0-13-1：消毒/排残不许「锁死到只能按急停」——受控退出必须留一条门：
+     消毒中按停止 = 立即关臭氧转排残（不是直接停机）；排残中按停止 = 实测达标才真停。 */
+  if (mode === 'SANITIZE' || mode === 'PURGE') return key === 'stop';
   if (key === 'start') return mode === 'OFF' || mode === 'STANDBY';
   if (key === 'standby') return mode === 'OFF' || mode === 'RUN';
   if (key === 'stop') return mode === 'RUN' || mode === 'STANDBY';
@@ -193,12 +208,19 @@ function simSensors(pv, out) {
   put('hwReturn', AHU.source.hwReturnM != null ? AHU.source.hwReturnM : 62.0 - out.heatValve / 100 * 11.2);
   put('steamPressure', AHU.source.steamPressure != null ? AHU.source.steamPressure : 0.4);
   /* OZ-101 臭氧浓度变送器：0~50 ppm，4~20 mA；断线时 AI() 返回 null → 界面显示"浓度未知，禁止进入" */
-  put('ozone', pv.ozonePpm + (Math.random() - 0.5) * 0.04 > 0 ? Math.max(0, pv.ozonePpm + (Math.random() - 0.5) * 0.04) : 0);
+  { const raw = pv.ozonePpm + (Math.random() - 0.5) * 0.04; put('ozone', Math.max(0, raw)); }   /* wb r2 P2-2：判据与写值用同一个随机量 */
   /* 阀门关到位反馈（限速跟随，状态机只认它） */
   const slew = (cur, tgt) => Math.abs(tgt - cur) <= 2 ? tgt : cur + Math.sign(tgt - cur) * 2;
   AHU.pos.cool = slew(AHU.pos.cool, out.coolValve);
   AHU.pos.heat = slew(AHU.pos.heat, out.heatValve);
   AHU.pos.humid = slew(AHU.pos.humid, out.humidValve);
+}
+
+function assessComm() {
+  /* 采集心跳超 3 s 即判通讯失效；页脚与整屏提示都读它（wb r2 P2-1） */
+  const age = (Date.now() - (AHU.lastTick || 0)) / 1000;
+  AHU.commAge = +age.toFixed(0);
+  AHU.comm = age <= 3;
 }
 
 function tickAHU() {
@@ -224,7 +246,9 @@ function tickAHU() {
   /* 除湿被控量 = 回风含湿量（目标 8.3 g/kg，对应 22 ℃/50 %RH），带 0.5/0.2 死区
      用送风 RH 做判据是正反馈：气温降低时 RH 反而升高 */
   const dRet = humidityRatio(pv.returnTemp, pv.returnRH);
-  if (running && AHU.season === 'summer') {
+  /* 原写法只在 summer 允许除湿 → 过渡季的「热泵供热时禁除湿」(L-38) 永远不可能触发，是死条件。
+     冬季不做除湿（靠加湿），过渡季按含湿量需求请求除湿，再由下面对热泵供热做互锁。 */
+  if (running && AHU.season !== 'winter') {
     if (dRet > 8.8) AHU.dehumid = true;
     else if (dRet < 8.5) AHU.dehumid = false;
   } else {
@@ -281,7 +305,7 @@ function tickAHU() {
       raiseAlarm('E-108', '风侧冷热对打 · 已关热侧并退除湿', 2, { key: 'E-108|air' });
     }
   } else if (AHU.dualValveTicks < 60) {
-    clearAlarmActive('E-108');
+    clearAlarmActive('E-108', 'E-108|blind');
   }
 
   const cooling = out.coolValve / 100 * 0.9;
@@ -349,7 +373,11 @@ function tickAHU() {
      真需要换向时把请求交给工程师，界面给"已锁定，需停机换向"，不自动写。 */
   if (AHU.season !== 'summer' && AHU.dehumid && (AHU.nv.hpMode || 'cool') === 'heat') {
     AHU.dehumid = false;                       /* 先禁除湿，不改热泵模式 */
-    raiseAlarm('E-108', '热泵在供热 · 本时段禁除湿（当日锁定，需停机换向后人工放行）', 2);
+    raiseAlarm('E-108', '热泵在供热 · 本时段禁除湿（当日锁定，需停机换向后人工放行）', 2, { key: 'E-108|hp' });
+    AHU.hpHoldTicks = 0;
+  } else {
+    /* wb r2 P1-13-2：热泵改回制冷/退出除湿后必须能清，否则这条报警永久粘在活动列表里 */
+    if (AHU.alarms.some((a) => a.key === 'E-108|hp' && a.active)) clearAlarmActive('E-108', 'E-108|hp');
   }
 
   /* 纯蒸汽：本机不控发生器本体，只看就绪接点；阀组开度决定实际加湿量 */
@@ -420,8 +448,22 @@ function tickAHU() {
     const ozM = AI('ozone');
     if (ozM != null && ozM < 0.1) AHU.ozone.okT = (AHU.ozone.okT || 0) + 1;
     else AHU.ozone.okT = 0;
-    if (AHU.ozone.remain === 0 && AHU.ozone.okT >= 5) {
-      AHU.mode = 'STANDBY'; AHU.ozone.phase = 'idle'; AHU.ozone.okT = 0;
+    if (AHU.ozone.remain === 0) {
+      if (AHU.ozone.okT >= 5) {
+        AHU.mode = 'STANDBY'; AHU.ozone.phase = 'idle'; AHU.ozone.okT = 0; AHU.ozone.overT = 0;
+        clearAlarmActive('E-105');
+      } else {
+        /* wb r2 第2问：传感器漂移（0.11~0.12 ppm 徘徊）会让机组无限期卡在排残，
+           给延长排残 + 超时报警，但绝不按模型值放行（ds r1「安全判据只用实测值」）。 */
+        AHU.ozone.overT = (AHU.ozone.overT || 0) + 1;
+        if (AHU.ozone.overT % 300 === 1) {
+          raiseAlarm('E-105', `排残超时 · 实测 ${ozM == null ? '断线' : ozM.toFixed(2) + ' ppm'} 未达 0.1ppm · 继续排残`, 2, { key: 'E-105|over', manual: true });
+        }
+        if (AHU.ozone.overT > 7200) {
+          AHU.mode = 'FAULT';
+          raiseAlarm('E-105', '排残 2 h 仍未达标 · 转故障并保持门禁锁定', 1, { key: 'E-105|fail', manual: true });
+        }
+      }
     }
   } else {
     AHU.ozone.on = false;
@@ -514,7 +556,9 @@ function tickAHU() {
   }
 
   /* --- L-09 风机故障：VFD-101-FAULT 闭合 → 停加热/加湿、关冷热阀、转 FAULT（L-09 执行体） --- */
-  if (DI('VFD101_FAULT')) {
+  /* wb r2 第3问：瞬态抖动不要来回跳 FAULT，连续 3 拍（3 s）确认才算 */
+  AHU.vfdFaultT = DI('VFD101_FAULT') ? (AHU.vfdFaultT || 0) + 1 : 0;
+  if (AHU.vfdFaultT >= 3) {
     out.coolValve = 0; out.heatValve = 0; out.humidValve = 0;
     out.vfd = Math.max(0, out.vfd - 20);
     AHU.mode = 'FAULT';

@@ -805,10 +805,14 @@ function configConflicts(cfg) {
   const oneOf = (k, list) => list.indexOf(cfg[k]) >= 0;
   /* ds r2-Q4：凡是牵动安全链（联锁集合、安全 DI/DO、急停/消防/防冻点位分配）的冲突，
      一律按阻断处理，不能停在「提示」——提示级在工地上等于可忽略。 */
-  const SAFE_WORDS = ['联锁', '急停', '消防', '防冻', '安全', '硬接线', '门禁'];
+  /* wb r2 P1-13-1：不靠中文关键词扫描升级（改一个字就掉回提示、无关冲突也会误升），
+     改成显式冲突编号白名单：凡编号落在安全链集合里的一律阻断。 */
+  const SAFE_CONFLICT_IDS = ['C-00', 'C-01', 'C-02', 'C-07', 'C-09'];   /* 门禁、无风禁加热、冷热对打、臭氧共存、共享超温 */
   const add = (level, text, why) => {
-    const touch = SAFE_WORDS.some((w) => (text + why).indexOf(w) >= 0);
-    out.push({ level: touch ? 'block' : level, text, why: touch && level !== 'block' ? why + '（牵动安全链，已升为阻断）' : why });
+    const id = (text.match(/^C-\d+/) || [''])[0];
+    const touch = SAFE_CONFLICT_IDS.indexOf(id) >= 0;
+    out.push({ level: touch ? 'block' : level, id: id || undefined, text,
+      why: touch && level !== 'block' ? why + '（' + id + ' 属安全链冲突，已升为阻断）' : why });
   };
 
   /* ---------- 阻断级 ---------- */
