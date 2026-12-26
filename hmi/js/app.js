@@ -98,6 +98,8 @@ function bindView() {
     b.onclick = () => setMode(b.dataset.mode);
   });
 
+  document.querySelectorAll('[data-estop]').forEach((b) => bindLongPress(b, 900));
+
   document.querySelectorAll('[data-edit]').forEach((b) => {
     b.onclick = () => editParam(b.dataset.edit, b.dataset.label, b.dataset.unit);
   });
@@ -198,21 +200,20 @@ window.addEventListener('hashchange', route);
 window.addEventListener('resize', () => { if (ROUTES[current].after) ROUTES[current].after(); });
 document.getElementById('alarm-strip').onclick = () => { location.hash = '#/alarms'; };
 
-/* 急停：长按 1 s 触发，防误触 */
-(function bindEstop() {
-  const es = document.getElementById('estop');
+/* 急停：长按触发，防误触。顶栏与总览主控区共用同一套逻辑 */
+function doEstop() {
+  AHU.mode = 'OFF';
+  AHU.alarms.unshift({ code: 'E-104', name: '现场急停', level: 1,
+    time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+  render(); renderChrome();
+}
+function bindLongPress(el, ms) {
   let hold = null;
-  es.addEventListener('pointerdown', () => {
-    hold = setTimeout(() => {
-      AHU.mode = 'OFF';
-      AHU.alarms.unshift({ code: 'E-104', name: '现场急停', level: 1,
-        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
-      render(); renderChrome();
-    }, 1000);
-  });
+  el.addEventListener('pointerdown', () => { hold = setTimeout(doEstop, ms); });
   ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) =>
-    es.addEventListener(ev, () => clearTimeout(hold)));
-})();
+    el.addEventListener(ev, () => clearTimeout(hold)));
+}
+bindLongPress(document.getElementById('estop'), 1000);
 
 route();
 renderChrome();

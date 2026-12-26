@@ -70,6 +70,9 @@ a{color:inherit;text-decoration:none}
   box-shadow:0 0 0 1px rgba(239,68,68,.25),0 6px 16px rgba(220,38,38,.28);
 }
 .estop:active{transform:translateY(1px);background:#991b1b}
+@media (max-width:760px){
+  .btn.big{height:50px;min-height:50px;font-size:15px;flex:1 1 40%}
+}
 @media (max-width:760px){ .estop{margin-left:8px;min-width:56px;padding:0 10px;font-size:13px;letter-spacing:1px} }
 .clock{font-variant-numeric:tabular-nums;font-size:15px;color:var(--dim);letter-spacing:.5px}
 .user{font-size:12px;color:var(--dim);border-left:1px solid var(--line);padding-left:16px}
@@ -97,6 +100,41 @@ a{color:inherit;text-decoration:none}
 .oz-strip .more{margin-left:auto;color:var(--dim)}
 
 /* 弹窗内的勾选与错误提示 */
+/* 空气离子：正常流动（青） / 臭氧扩散（紫） */
+.mote{fill:#22d3ee;opacity:0;animation-name:mote-flow;animation-timing-function:linear;animation-iteration-count:infinite}
+@keyframes mote-flow{
+  0%{transform:translateX(0);opacity:0}
+  8%{opacity:.85}
+  85%{opacity:.85}
+  100%{transform:translateX(880px);opacity:0}
+}
+.oz-mote{fill:#a78bfa;opacity:.55;animation:oz-drift 3s ease-in-out infinite}
+.oz-mote.in-room{fill:#c4b5fd;r:2.4}
+@keyframes oz-drift{
+  0%,100%{transform:translate(0,0) scale(1);opacity:.35}
+  50%{transform:translate(8px,-6px) scale(1.25);opacity:.85}
+}
+.fan-blades.spin{animation:fan-spin 1.4s linear infinite;transform-origin:560px 180px;transform-box:view-box}
+@keyframes fan-spin{to{transform:rotate(360deg)}}
+
+/* 总览主控区 */
+.card.master{border-color:rgba(34,211,238,.35);background:linear-gradient(180deg,rgba(34,211,238,.06),transparent 60%)}
+.master-row{display:flex;gap:10px;flex-wrap:wrap}
+.master-hint{margin-top:10px;font-size:12px;color:var(--dim)}
+.btn.big{height:54px;min-height:54px;font-size:16px;font-weight:700;flex:1 1 120px;letter-spacing:1px;border-radius:10px}
+.btn.big.ok{background:linear-gradient(180deg,#059669,#047857);color:#fff;border:1px solid #10b981}
+.btn.big.violet{background:linear-gradient(180deg,#7c3aed,#6d28d9);color:#fff;border:1px solid #a78bfa}
+.btn.big.danger{background:linear-gradient(180deg,#dc2626,#b91c1c);color:#fff;border:1px solid #ef4444}
+.btn.big:disabled{opacity:.4;cursor:not-allowed}
+
+/* 消毒流程步骤 */
+.oz-steps{display:flex;flex-direction:column;gap:8px}
+.oz-step{display:flex;gap:10px;align-items:baseline;padding:10px 12px;border-radius:10px;
+  background:var(--panel-2);border:1px solid var(--line);font-size:13px;color:var(--dim)}
+.oz-step b{color:var(--dim-2);min-width:56px}
+.oz-step.on{background:rgba(167,139,250,.12);border-color:rgba(167,139,250,.4);color:#ddd6fe}
+.oz-step.on b{color:var(--violet)}
+
 .modal .check{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--txt);
   padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);cursor:pointer}
 .modal .check input{width:20px;height:20px;accent-color:var(--bad)}

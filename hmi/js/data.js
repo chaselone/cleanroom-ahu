@@ -17,7 +17,7 @@ const AHU = {
 
   out: { coolValve: 41, heatValve: 0, humidValve: 16, vfd: 43.0, freshDamper: 34, returnDamper: 66, exhaustDamper: 18 },
 
-  ozone: { on: false, remain: 0, phase: 'idle' },  // phase: idle | sanitize | purge；remain 单位秒
+  ozone: { on: false, remain: 0, phase: 'idle', totalMin: 0 },  // phase: idle | sanitize | purge；remain 单位秒
   dehumid: false,                            // 当前是否处于除湿+再热工况
 
   filters: [
@@ -151,6 +151,7 @@ function tickAHU() {
     if (AHU.ozone.phase !== 'sanitize') { AHU.ozone.phase = 'sanitize'; AHU.ozone.remain = 60 * 60; }
     AHU.ozone.remain = Math.max(0, AHU.ozone.remain - 1);
     pv.ozonePpm = Math.min(21.5, pv.ozonePpm + 0.06);
+    AHU.ozone.totalMin = (AHU.ozone.totalMin || 0) + 1 / 60;
     if (AHU.ozone.remain === 0) {
       AHU.mode = 'PURGE'; AHU.ozone.phase = 'purge'; AHU.ozone.on = false;
       AHU.ozone.remain = 30 * 60;

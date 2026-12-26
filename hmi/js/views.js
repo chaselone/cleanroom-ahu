@@ -10,7 +10,23 @@ const V = {
     const rhTone = Math.abs(p.supplyRH - s.rh) > 8 ? 'warn' : 'ok';
     const dpTone = p.roomDP < 0 ? 'bad' : p.roomDP < 5 ? 'bad' : p.roomDP < 8 ? 'warn' : 'ok';
 
+    const modeNameCn = { RUN: '运行', STANDBY: '值班', OFF: '停止', SANITIZE: '消毒中', PURGE: '排残中', FAULT: '故障' }[AHU.mode];
     return `
+    <div class="card master">
+      <div class="card-hd">
+        <h2>主控</h2>
+        <span class="sp">当前：<b style="color:var(--cyan)">${modeNameCn}</b></span>
+      </div>
+      <div class="master-row">
+        <button class="btn big ok" data-mode="RUN" ${AHU.mode === 'RUN' ? 'disabled' : ''}>启动</button>
+        <button class="btn big ghost" data-mode="STANDBY" ${AHU.mode === 'STANDBY' ? 'disabled' : ''}>值班</button>
+        <button class="btn big ghost" data-mode="OFF" ${AHU.mode === 'OFF' ? 'disabled' : ''}>停止</button>
+        <button class="btn big violet" data-mode="SANITIZE">臭氧消毒</button>
+        <button class="btn big danger" data-estop>急停</button>
+      </div>
+      <div class="master-hint">急停需长按 1 秒（松手取消）；臭氧消毒需勾选「已清场」；排残未完成时不能切模式</div>
+    </div>
+
     <div class="grid g4 four-kpi">
       <div class="card">${C.kpi('送风温度', p.supplyTemp.toFixed(1), '℃', `设定 ${s.temp} ℃`, tempTone)}</div>
       <div class="card">${C.kpi('送风湿度', p.supplyRH.toFixed(1), '%RH', `设定 ${s.rh} %RH`, rhTone)}</div>
@@ -74,9 +90,44 @@ const V = {
   process() {
     const p = AHU.pv, o = AHU.out;
     const running = AHU.mode === 'RUN' || AHU.mode === 'STANDBY';
-    const line = running ? '#22d3ee' : '#2a3644';
+    const ozMode = AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE';
+    const line = ozMode ? '#a78bfa' : running ? '#22d3ee' : '#2a3644';
     const dim = '#2a3644';
     const D = 150, DB = 210;                  // 风管上下沿
+
+    /* 空气离子：位置由墙钟时间推导，页面每秒重绘也不会跳帧
+       正常运行 = 顺风流动的青色离子；消毒 = 紫色臭氧分子原地扩散（风机停、无流动） */
+    const nowSec = Date.now() / 1000;
+    const flowMotes = () => {
+      let g = '';
+      const lanes = [D + 16, D + 30, D + 44];
+      for (let i = 0; i < 42; i++) {
+        const lane = lanes[i % 3];
+        const phase = ((nowSec % 4) + i * 0.27) % 4;
+        const r = 1.6 + (i % 3) * 0.5;
+        g += `<circle class="mote" cx="72" cy="${lane + ((i * 7) % 5) - 2}" r="${r}"
+          style="animation-delay:-${phase.toFixed(2)}s;animation-duration:${(4.2 + (i % 4) * 0.35).toFixed(2)}s"/>`;
+      }
+      return g;
+    };
+    const ozoneMotes = () => {
+      let g = '';
+      for (let i = 0; i < 34; i++) {
+        const x = 90 + ((i * 137) % 860);
+        const y = D + 10 + ((i * 53) % ((DB - D) - 20));
+        const phase = ((nowSec % 3) + i * 0.11) % 3;
+        g += `<circle class="oz-mote" cx="${x}" cy="${y}" r="${2 + (i % 3) * 0.6}"
+          style="animation-delay:-${phase.toFixed(2)}s"/>`;
+      }
+      /* 洁净区内的臭氧分子：密度更高，表示浓度在升 */
+      for (let i = 0; i < 14; i++) {
+        const x = 786 + ((i * 41) % 152);
+        const y = D - 18 + ((i * 29) % 96);
+        const phase = ((nowSec % 3) + i * 0.19) % 3;
+        g += `<circle class="oz-mote in-room" cx="${x}" cy="${y}" r="2.4" style="animation-delay:-${phase.toFixed(2)}s"/>`;
+      }
+      return g;
+    };
 
     // 小工具
     const tag  = (x, y, t) => `<text x="${x}" y="${y}" text-anchor="middle" class="pid-tag">${t}</text>`;
@@ -135,6 +186,7 @@ const V = {
         <svg viewBox="0 0 1000 440" preserveAspectRatio="xMidYMid meet">
           <!-- 主风管 -->
           <rect x="60" y="${D}" width="900" height="${DB - D}" fill="#0d141c" stroke="${line}" stroke-width="1.5"/>
+          ${ozMode ? ozoneMotes() : flowMotes()}
 
           <!-- 新风入口 -->
           <path d="M 30 ${D + 30} l 26 0" stroke="${line}" stroke-width="2"/>
@@ -172,7 +224,7 @@ const V = {
           <!-- 送风机 -->
           <g class="${running ? '' : 'fan-off'}">
             <circle cx="560" cy="${D + 30}" r="30" fill="#0f151d" stroke="${running ? '#22d3ee' : dim}" stroke-width="1.5"/>
-            <g class="fan-blades">
+            <g class="fan-blades${running ? ' spin' : ''}">
               <path d="M 560 ${D + 30} L 560 ${D + 8} A 22 22 0 0 1 575 ${D + 14} Z" fill="${running ? '#22d3ee' : '#3b4b5e'}" opacity=".85"/>
               <path d="M 560 ${D + 30} L 582 ${D + 30} A 22 22 0 0 1 576 ${D + 45} Z" fill="${running ? '#22d3ee' : '#3b4b5e'}" opacity=".85"/>
               <path d="M 560 ${D + 30} L 560 ${D + 52} A 22 22 0 0 1 545 ${D + 46} Z" fill="${running ? '#22d3ee' : '#3b4b5e'}" opacity=".85"/>
@@ -195,8 +247,10 @@ const V = {
             <rect x="772" y="${D - 30}" width="180" height="140" rx="6" fill="#0b1a22" stroke="#22d3ee" stroke-dasharray="5 4"/>
             ${tag(862, D - 10, 'ISO 7 洁净区')}
             ${val(862, D + 16, p.roomTemp.toFixed(1) + ' ℃ · ' + p.roomRH.toFixed(0) + ' %RH')}
-            ${val(862, D + 40, '+' + p.roomDP.toFixed(1) + ' Pa', p.roomDP < 5 ? '#f87171' : '#34d399')}
-            ${name(862, D + 62, p.ach.toFixed(1) + ' 次/h · 200 m²')}
+            ${ozMode
+              ? val(862, D + 40, p.ozonePpm.toFixed(2) + ' ppm 臭氧', '#c4b5fd')
+              : val(862, D + 40, '+' + p.roomDP.toFixed(1) + ' Pa', p.roomDP < 5 ? '#f87171' : '#34d399')}
+            ${name(862, D + 62, ozMode ? '门禁锁定 · 禁止入内' : p.ach.toFixed(1) + ' 次/h · 200 m²')}
           </g>
 
           <!-- 回风管 -->
@@ -216,12 +270,24 @@ const V = {
             ${tag(560, 428, 'FV-103 排风阀')}
           </g>
 
+          <!-- 臭氧发生器 KM-102 -->
+          <g opacity="${ozMode ? 1 : 0.85}">
+            <rect x="621" y="284" width="124" height="66" rx="5"
+                  fill="${ozMode ? '#241a3d' : '#0f151d'}" stroke="${ozMode ? '#a78bfa' : dim}"/>
+            <text x="683" y="303" text-anchor="middle" class="pid-tag">臭氧发生器 KM-102</text>
+            <text x="683" y="321" text-anchor="middle" class="pid-name">12 g/h · 石英管</text>
+            <text x="683" y="339" text-anchor="middle" class="pid-val" fill="${ozMode ? '#c4b5fd' : '#5b6b7c'}">${ozMode ? '● 喷射中' : '○ 待机'}</text>
+            <path d="M 683 284 L 683 ${DB + 2}" stroke="${ozMode ? '#a78bfa' : dim}" stroke-width="1.5" stroke-dasharray="3 3"/>
+            <circle cx="683" cy="${DB + 2}" r="3" fill="${ozMode ? '#a78bfa' : dim}"/>
+          </g>
+
           <!-- 流向箭头 -->
           ${[130, 246, 336, 422, 500, 612, 680, 754].map(arrow).join('')}
         </svg>
       </div>
       <div class="note" style="padding:6px 8px 0">
-        阀门填充高度即开度，风机叶片转动即运行。点位详情与手动强制入口在下一步固件联调时接上。
+        青色离子 = 正常送风的空气流向；紫色分子 = 臭氧（风机停、无流动，分子原地扩散并向洁净区积聚）。
+        阀门填充高度即开度，风机叶片转动即运行。
       </div>
     </div>
 
@@ -230,6 +296,34 @@ const V = {
       <div class="card">${C.kpi('送风湿度', p.supplyRH.toFixed(1), '%RH', 'HT-101 · 设定 ' + AHU.sp.rh)}</div>
       <div class="card">${C.kpi('盘管后温度', p.coilTemp.toFixed(1), '℃', 'SPT-101 · 防冻 ≤2 ℃ 动作')}</div>
       <div class="card">${C.kpi('送风静压', p.staticP, 'Pa', 'PT-101')}</div>
+    </div>
+
+    <div class="grid g-2-1">
+      <div class="card">
+        <div class="card-hd"><h2>臭氧发生器 KM-102</h2><span class="sp">${ozMode ? C.pill(AHU.mode === 'SANITIZE' ? '消毒中' : '排残中', 'bad') : C.pill('待机', '')}</span></div>
+        <table>
+          <tr><th>项</th><th>值</th></tr>
+          <tr><td>类型 / 产量</td><td class="num">石英管式 · 12 g/h（20 ppm × 600 m³ 需 ≥12 g/h）</td></tr>
+          <tr><td>安装位置</td><td>送风机出口与中效之间，逆气流喷射进主管</td></tr>
+          <tr><td>控制点</td><td class="num">DO-07 / KM-102（继电器输出，联锁不可绕过）</td></tr>
+          <tr><td>反馈</td><td>无运行反馈接点（建议加：发生器故障 DI，见 §3.3 待补）</td></tr>
+          <tr><td>运行状态</td><td>${AHU.ozone.on ? '<b style="color:var(--violet)">发生中</b>' : '停止'}</td></tr>
+          <tr><td>当前浓度</td><td class="num">${p.ozonePpm.toFixed(2)} ppm（OZ-101，0~50 ppm）</td></tr>
+          <tr><td>消毒 / 排残剩余</td><td class="num">${ozMode ? Math.floor(AHU.ozone.remain / 60) + ' 分 ' + String(AHU.ozone.remain % 60).padStart(2, '0') + ' 秒' : '—'}</td></tr>
+          <tr><td>累计运行</td><td class="num">${(AHU.ozone.totalMin || 0).toFixed(0)} 分钟</td></tr>
+          <tr><td>维护</td><td>石英管每 8000 h 或浓度衰减 20 % 时更换；进气须干燥过滤</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <div class="card-hd"><h2>消毒流程</h2><span class="sp">60 min + 排残 30 min</span></div>
+        <div class="oz-steps">
+          <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>1 密闭</b><span>风机停 · 新风/回风/排风全关 · 门禁锁定</span></div>
+          <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>2 发生</b><span>KM-102 投运，浓度升至 ≥20 ppm，维持 60 min</span></div>
+          <div class="oz-step ${AHU.mode === 'PURGE' ? 'on' : ''}"><b>3 排残</b><span>新风 100 % + 排风全开 + 风机 50 Hz，30 min</span></div>
+          <div class="oz-step"><b>4 放行</b><span>浓度 &lt;0.1 ppm 持续 5 min，才解除门禁</span></div>
+        </div>
+        <div class="note">排残未完成时任何模式切换都会被拦下（E-105）。OZ-101 与 OZ-102 任一失效，按「未达标」处理。</div>
+      </div>
     </div>`;
   },
 
