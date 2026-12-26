@@ -14,7 +14,10 @@ const AHU = {
     coilTemp: 12.5
   },
 
-  out: { coolValve: 41, heatValve: 0, humidValve: 16, vfd: 43.2, freshDamper: 34 },
+  out: { coolValve: 41, heatValve: 0, humidValve: 16, vfd: 43.0, freshDamper: 34, returnDamper: 66, exhaustDamper: 18 },
+
+  ozone: { on: false, remain: 0 },          // 臭氧消毒：运行中 / 剩余分钟
+  dehumid: false,                            // 当前是否处于除湿+再热工况
 
   filters: [
     { id: 'G4',  name: '初效', grade: 'G4',  dp: 68,  alarm: 150, init: 62,  life: 0.12 },
@@ -52,38 +55,55 @@ function tickAHU() {
   const pv = AHU.pv, out = AHU.out, sp = AHU.sp;
   const running = AHU.mode === 'RUN';
   const standby = AHU.mode === 'STANDBY';
+  const sanitize = AHU.mode === 'SANITIZE';
 
-  // 风量跟随变频
-  const targetVfd = standby ? sp.vfdStandby : running ? out.vfd : 0;
-  out.vfd += (targetVfd - out.vfd) * 0.05;
-  pv.airflow = Math.round(17840 * (out.vfd / 43.2) * (1 + (Math.random() - 0.5) * 0.01));
-  pv.staticP = Math.round(618 * (out.vfd / 43.2) * (1 + (Math.random() - 0.5) * 0.006));
+  /* --- 风机：恒定送风量，不再承担压差 --- */
+  const targetVfd = standby ? sp.vfdStandby : running ? 43.0 : 0;
+  out.vfd += (targetVfd - out.vfd) * 0.06;
+  pv.airflow = Math.round(17840 * (out.vfd / 43.0) * (1 + (Math.random() - 0.5) * 0.008));
+  pv.staticP = Math.round(618 * (out.vfd / 43.0) * (1 + (Math.random() - 0.5) * 0.005));
   pv.ach = +(pv.airflow / 600).toFixed(1);
 
-  // 送风温度：阀门输出推温度
-  let dt = (pv.supplyTemp - sp.temp);
+  /* --- 温度 / 除湿 --- */
+  const dt = pv.supplyTemp - sp.temp;
+  const needDehum = running && pv.supplyRH > sp.rh + 2;   // 湿度超上限 2 %RH 触发除湿
+  AHU.dehumid = needDehum;
+
   if (running) {
-    if (dt > 0.3) { out.coolValve = Math.min(100, out.coolValve + 0.9); out.heatValve = 0; }
-    else if (dt < -0.3) { out.heatValve = Math.min(100, out.heatValve + 0.9); out.coolValve = 0; }
-    else { out.coolValve = Math.max(0, out.coolValve - 0.3); out.heatValve = Math.max(0, out.heatValve - 0.3); }
-  } else { out.coolValve = Math.max(0, out.coolValve - 4); out.heatValve = Math.max(0, out.heatValve - 4); }
+    if (needDehum) {
+      // 表冷压到露点以下除湿，同时用加热再热，把送风温度拉回设定
+      out.coolValve = Math.min(100, out.coolValve + 1.0);
+      if (pv.supplyTemp < sp.temp - 0.3) out.heatValve = Math.min(100, out.heatValve + 1.2);
+      else if (pv.supplyTemp > sp.temp + 0.5) out.heatValve = Math.max(0, out.heatValve - 1.0);
+    } else if (dt > 0.3) {
+      out.coolValve = Math.min(100, out.coolValve + 0.9); out.heatValve = 0;
+    } else if (dt < -0.3) {
+      out.heatValve = Math.min(100, out.heatValve + 0.9); out.coolValve = 0;
+    } else {
+      out.coolValve = Math.max(0, out.coolValve - 0.3); out.heatValve = Math.max(0, out.heatValve - 0.3);
+    }
+  } else {
+    out.coolValve = Math.max(0, out.coolValve - 4);
+    out.heatValve = Math.max(0, out.heatValve - 4);
+  }
 
   const cooling = out.coolValve / 100 * 0.9;
   const heating = out.heatValve / 100 * 0.7;
   pv.supplyTemp += (26.1 - pv.supplyTemp) * 0.012 - cooling * 0.06 + heating * 0.05 + (Math.random() - 0.5) * 0.04;
   pv.supplyTemp = +Math.max(-5, Math.min(45, pv.supplyTemp)).toFixed(2);
 
-  // 湿度：加湿阀 + 表冷除湿
+  /* --- 湿度 --- */
   if (running) {
     const rhErr = sp.rh - pv.supplyRH;
-    out.humidValve = Math.max(0, Math.min(100, out.humidValve + rhErr * 0.35));
-    if (out.heatValve > 70) out.humidValve = 0;   // 互锁：加热 >70% 禁加湿
-  } else { out.humidValve = Math.max(0, out.humidValve - 4); }
-
+    out.humidValve = rhErr > 0 ? Math.max(0, Math.min(100, out.humidValve + rhErr * 0.35)) : 0;
+    if (out.heatValve > 70) out.humidValve = 0;
+  } else {
+    out.humidValve = Math.max(0, out.humidValve - 4);
+  }
   pv.supplyRH += (out.humidValve - pv.supplyRH) * 0.02 - cooling * 0.10 + (Math.random() - 0.5) * 0.3;
   pv.supplyRH = +Math.max(10, Math.min(95, pv.supplyRH)).toFixed(1);
 
-  // 房间温湿度滞后跟随
+  /* --- 房间 --- */
   pv.roomTemp += ((pv.supplyTemp + 2.2) - pv.roomTemp) * 0.01 + (Math.random() - 0.5) * 0.02;
   pv.roomRH += ((pv.supplyRH + 2.5) - pv.roomRH) * 0.01 + (Math.random() - 0.5) * 0.2;
   pv.roomTemp = +pv.roomTemp.toFixed(2);
@@ -92,20 +112,31 @@ function tickAHU() {
   pv.returnRH = +(pv.roomRH + 4.4).toFixed(1);
   pv.coilTemp = +(pv.supplyTemp - 7.5).toFixed(1);
 
-  // 压差：变频微调
+  /* --- 压差：回风阀主控，排风阀辅控 --- */
   const dpErr = sp.dp - pv.roomDP;
   if (running) {
-    out.vfd = Math.max(25, Math.min(50, out.vfd + dpErr * 0.35));
-    out.freshDamper = Math.max(0, Math.min(100, out.freshDamper + dpErr * 0.6));
+    out.returnDamper = Math.max(20, Math.min(95, out.returnDamper + dpErr * 2.2));
+    out.exhaustDamper = Math.max(5, Math.min(60, out.exhaustDamper + dpErr * 0.8));
+  } else if (standby) {
+    out.returnDamper = Math.max(20, Math.min(95, out.returnDamper + (sp.dp * 0.5 - pv.roomDP) * 2.0));
   }
-  pv.roomDP = +(pv.roomDP + dpErr * 0.04 + (Math.random() - 0.5) * 0.12).toFixed(1);
+  pv.roomDP = +(pv.roomDP + dpErr * 0.05 + (Math.random() - 0.5) * 0.1).toFixed(1);
 
-  // 过滤器压差：只缓慢增长
-  AHU.filters.forEach((f) => {
-    f.dp = +(f.dp + Math.random() * 0.02).toFixed(0);
-  });
+  /* --- 臭氧消毒 --- */
+  if (sanitize) {
+    out.freshDamper = Math.max(0, out.freshDamper - 6);
+    out.returnDamper = Math.max(0, out.returnDamper - 6);
+    out.exhaustDamper = 0;
+    AHU.ozone.on = true;
+    AHU.ozone.remain = AHU.ozone.remain || 60;
+  } else {
+    AHU.ozone.on = false;
+    AHU.ozone.remain = 0;
+  }
 
-  // 趋势
+  /* --- 过滤器阻力 --- */
+  AHU.filters.forEach((f) => { f.dp = +(f.dp + Math.random() * 0.02).toFixed(0); });
+
   pushHistory('temp', pv.supplyTemp);
   pushHistory('rh', pv.supplyRH);
   pushHistory('dp', pv.roomDP);

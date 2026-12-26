@@ -14,7 +14,7 @@ const V = {
     <div class="grid g4 four-kpi">
       <div class="card">${C.kpi('送风温度', p.supplyTemp.toFixed(1), '℃', `设定 ${s.temp} ℃`, tempTone)}</div>
       <div class="card">${C.kpi('送风湿度', p.supplyRH.toFixed(1), '%RH', `设定 ${s.rh} %RH`, rhTone)}</div>
-      <div class="card">${C.kpi('房间压差', p.roomDP.toFixed(1), 'Pa', `设定 ${s.dp} Pa`, dpTone)}</div>
+      <div class="card">${C.kpi('房间压差', p.roomDP.toFixed(1), 'Pa', `设定 ${s.dp} Pa · 回风阀 ${AHU.out.returnDamper.toFixed(0)}%`, dpTone)}</div>
       <div class="card">${C.kpi('换气次数', p.ach.toFixed(1), '次/h', `风量 ${p.airflow.toLocaleString()} m³/h`)}</div>
     </div>
 
@@ -31,7 +31,9 @@ const V = {
           <tr><td>冷冻水阀 TV-101</td><td class="num">${AHU.out.coolValve.toFixed(0)} %</td><td>${C.pill(AHU.out.coolValve > 2 ? '调节中' : '全关', AHU.out.coolValve > 2 ? 'info' : '')}</td></tr>
           <tr><td>热水阀 TV-102</td><td class="num">${AHU.out.heatValve.toFixed(0)} %</td><td>${C.pill(AHU.out.heatValve > 2 ? '调节中' : '全关', AHU.out.heatValve > 2 ? 'info' : '')}</td></tr>
           <tr><td>加湿阀 HV-101</td><td class="num">${AHU.out.humidValve.toFixed(0)} %</td><td>${C.pill(AHU.out.humidValve > 2 ? '加湿中' : '关闭', AHU.out.humidValve > 2 ? 'info' : '')}</td></tr>
-          <tr><td>送风机 VFD-101</td><td class="num">${AHU.out.vfd.toFixed(1)} Hz</td><td>${C.pill(AHU.mode === 'RUN' || AHU.mode === 'STANDBY' ? '运行' : '停止', AHU.mode === 'RUN' || AHU.mode === 'STANDBY' ? 'ok' : '')}</td></tr>
+          <tr><td>送风机 VFD-101（定频）</td><td class="num">${AHU.out.vfd.toFixed(1)} Hz</td><td>${C.pill(AHU.mode === 'RUN' || AHU.mode === 'STANDBY' ? '运行' : '停止', AHU.mode === 'RUN' || AHU.mode === 'STANDBY' ? 'ok' : '')}</td></tr>
+          <tr><td>回风阀 FV-102</td><td class="num">${AHU.out.returnDamper.toFixed(0)} %</td><td>${C.pill('压差主控', 'info')}</td></tr>
+          <tr><td>排风阀 FV-103</td><td class="num">${AHU.out.exhaustDamper.toFixed(0)} %</td><td>${C.pill(AHU.out.exhaustDamper > 5 ? '排风中' : '关闭', AHU.out.exhaustDamper > 5 ? 'info' : '')}</td></tr>
         </table>
       </div>
 
@@ -127,10 +129,10 @@ const V = {
     <div class="card" style="padding:10px">
       <div class="card-hd" style="padding:0 6px 8px">
         <h2>机组流程 AHU-01</h2>
-        <span class="sp">${C.pill(modeName(AHU.mode), AHU.mode === 'RUN' ? 'ok' : AHU.mode === 'FAULT' ? 'bad' : AHU.mode === 'STANDBY' ? 'info' : '')}</span>
+        <span class="sp">${AHU.dehumid ? C.pill('除湿+再热', 'warn') + ' ' : ''}${AHU.ozone.on ? C.pill('臭氧中', 'bad') + ' ' : ''}${C.pill(modeName(AHU.mode), AHU.mode === 'RUN' ? 'ok' : AHU.mode === 'FAULT' ? 'bad' : AHU.mode === 'STANDBY' ? 'info' : '')}</span>
       </div>
       <div class="pid-wrap">
-        <svg viewBox="0 0 1000 400" preserveAspectRatio="xMidYMid meet">
+        <svg viewBox="0 0 1000 440" preserveAspectRatio="xMidYMid meet">
           <!-- 主风管 -->
           <rect x="60" y="${D}" width="900" height="${DB - D}" fill="#0d141c" stroke="${line}" stroke-width="1.5"/>
 
@@ -178,7 +180,7 @@ const V = {
             </g>
             <circle cx="560" cy="${D + 30}" r="4" fill="${running ? '#22d3ee' : '#3b4b5e'}"/>
           </g>
-          ${tag(560, D - 10, 'VFD-101 送风机')}
+          ${tag(560, D - 10, 'VFD-101 送风机·定频')}
           ${val(560, DB + 18, o.vfd.toFixed(1) + ' Hz')}
           ${name(560, DB + 32, p.airflow.toLocaleString() + ' m³/h · ' + p.staticP + ' Pa')}
 
@@ -202,13 +204,17 @@ const V = {
           ${name(760, 364, '回风 ' + (p.airflow * 0.72 | 0).toLocaleString() + ' m³/h')}
           <g>
             <rect x="286" y="358" width="34" height="28" rx="3" fill="#0f151d" stroke="${dim}"/>
-            <rect x="289" y="${384 - 24 * (100 - o.freshDamper) / 100}" width="28" height="${24 * (100 - o.freshDamper) / 100}" fill="#22d3ee" opacity=".45"/>
-            ${tag(303, 352, 'FV-102')}${val(303, 400, Math.round(100 - o.freshDamper) + '%')}
+            <rect x="289" y="${384 - 24 * o.returnDamper / 100}" width="28" height="${24 * o.returnDamper / 100}" fill="#22d3ee" opacity=".45"/>
+            ${tag(303, 352, 'FV-102 回风阀')}${val(303, 400, Math.round(o.returnDamper) + '%')}
           </g>
 
           <!-- 排风支管 -->
-          <path d="M 640 372 L 640 392" stroke="${dim}" stroke-width="1.5" stroke-dasharray="4 4"/>
-          ${name(700, 396, '排风 FV-103（选配）')}
+          <path d="M 560 372 L 560 392" stroke="${dim}" stroke-width="1.5" stroke-dasharray="4 4"/>
+          <g>
+            <rect x="543" y="392" width="34" height="24" rx="3" fill="#0f151d" stroke="${dim}"/>
+            <rect x="546" y="${414 - 20 * o.exhaustDamper / 100}" width="28" height="${20 * o.exhaustDamper / 100}" fill="#22d3ee" opacity=".45"/>
+            ${tag(560, 428, 'FV-103 排风阀')}
+          </g>
 
           <!-- 流向箭头 -->
           ${[130, 246, 336, 422, 500, 612, 680, 754].map(arrow).join('')}
@@ -265,6 +271,7 @@ const V = {
           <tr><td>比例 Kp / 积分 Ti / 微分 Td</td><td class="num">3.0 / 120 s / 20 s</td></tr>
           <tr><td>当前输出</td><td class="num">表冷 ${AHU.out.coolValve.toFixed(0)} % / 加热 ${AHU.out.heatValve.toFixed(0)} %</td></tr>
           <tr><td>死区</td><td class="num">±0.8 ℃（双阀互斥）</td></tr>
+          <tr><td>除湿工况</td><td>${AHU.dehumid ? '<b style="color:var(--warn)">除湿 + 再热中</b>：表冷压至露点，加热补回送风温度，此时双阀互斥解除' : '未触发（RH 超上限 2 %RH 才启动）'}</td></tr>
         </table>
       </div>
       <div class="card">
@@ -305,12 +312,15 @@ const V = {
         <div class="card-hd"><h2>压差控制说明</h2></div>
         <table>
           <tr><th>执行器</th><th>作用</th><th>范围</th></tr>
-          <tr><td>送风机变频</td><td>主控（|偏差| &gt; 3 Pa）</td><td class="num">25~50 Hz</td></tr>
-          <tr><td>新风阀 FV-101</td><td>辅控（|偏差| ≤ 3 Pa）</td><td class="num">0~100 %</td></tr>
-          <tr><td>当前频率</td><td>—</td><td class="num">${o.vfd.toFixed(1)} Hz</td></tr>
-          <tr><td>当前新风阀</td><td>—</td><td class="num">${o.freshDamper.toFixed(0)} %</td></tr>
+          <tr><td>回风阀 FV-102</td><td>主控（连续调节）</td><td class="num">20~95 %</td></tr>
+          <tr><td>排风阀 FV-103</td><td>辅控（快调，防压差冲高）</td><td class="num">5~60 %</td></tr>
+          <tr><td>送风机 VFD-101</td><td>定频，保恒定送风量</td><td class="num">43.0 Hz</td></tr>
+          <tr><td>当前回风阀 / 排风阀</td><td>—</td><td class="num">${o.returnDamper.toFixed(0)} % / ${o.exhaustDamper.toFixed(0)} %</td></tr>
         </table>
-        <div class="note">洁净度优先：压差低于 5 Pa 时，温度回路输出限幅收紧，先稳住正压。</div>
+        <div class="note">
+          风机定频保换气次数，压差全部交给风阀 —— 这样"恒定风量"和"正压"不再抢同一个执行器。<br>
+          回风阀关小 → 室内回风减少 → 正压升高；排风阀开大 → 正压降低。两者一主一辅，避免阀门来回追。
+        </div>
       </div>
       <div class="card">
         <div class="card-hd"><h2>风量分配</h2></div>
@@ -453,14 +463,32 @@ const V = {
     </div>
 
     <div class="card">
+      <div class="card-hd"><h2>臭氧消毒</h2><span class="sp">工程师权限</span></div>
+      <table>
+        <tr><th>参数</th><th>值</th><th>说明</th></tr>
+        <tr><td>消毒浓度</td><td class="num">≥ 20 ppm</td><td>按房间体积与发生器产量折算时间</td></tr>
+        <tr><td>消毒时长</td><td class="num">60 min</td><td>到时自动停发生器</td></tr>
+        <tr><td>排残时长</td><td class="num">30 min</td><td>开新风 + 排风阀全开，风机 50 Hz</td></tr>
+        <tr><td>准入条件</td><td class="num">浓度 &lt; 0.1 ppm</td><td>未达标禁止解除门禁</td></tr>
+      </table>
+      <div class="note">
+        臭氧有毒且腐蚀橡胶与铜件：消毒期间新风/回风阀全关、风机停、严禁入内；
+        结束后必须排残并等浓度降下来才能开锁。程序里这道联锁不允许用「强制」绕过。
+      </div>
+    </div>
+
+    <div class="card">
       <div class="card-hd"><h2>权限</h2></div>
       <table>
-        <tr><th>角色</th><th>能做</th></tr>
-        <tr><td>操作员</td><td>切模式、改温度/湿度/压差设定、确认报警</td></tr>
-        <tr><td>工程师</td><td>上面全部 + PID、阈值、手动强制点位</td></tr>
-        <tr><td>查看</td><td>只看，不能操作</td></tr>
+        <tr><th>级别</th><th>登录方式</th><th>能做什么</th><th>不能做什么</th></tr>
+        <tr><td>查看</td><td>免密（手机扫码进）</td><td>看全部页面与趋势</td><td>任何操作</td></tr>
+        <tr><td>操作员</td><td>工号 + 4 位 PIN</td><td>切模式、改温度/湿度/压差设定、确认报警</td><td>改 PID、阈值、手动强制</td></tr>
+        <tr><td>工程师</td><td>工号 + 8 位密码</td><td>全部操作 + PID、阈值、手动强制、更换滤网复位</td><td>删除审计日志</td></tr>
       </table>
-      <div class="note">手动强制 15 分钟无操作自动退回自动，防止遗留强制导致事故。</div>
+      <div class="note">
+        手机端按同一套三级权限：未登录只能看，登录后按钮按角色显隐，后端二次校验。<br>
+        手动强制 15 分钟无操作自动退回自动，防止遗留强制导致事故。
+      </div>
     </div>`;
   }
 };

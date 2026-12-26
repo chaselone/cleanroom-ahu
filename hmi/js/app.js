@@ -92,7 +92,7 @@ function bindView() {
 function setMode(mode) {
   if (mode === AHU.mode) return;
   if (mode === 'SANITIZE') {
-    modal('确认进入消毒模式？', '进入后停机、关闭新风与回风阀并密封机组。必须确认洁净区内无人在内、已清场。此操作需现场负责人确认。', '确认消毒', () => {
+    modal('确认进入臭氧消毒？', '进入后：风机停、新风阀与回风阀全关、臭氧发生器启动，浓度将升至 20 ppm 以上。<b style="color:#f87171">臭氧有毒，消毒期间任何人不得进入洁净区。</b>结束后需排残 30 分钟、浓度降至 0.1 ppm 以下才能解除门禁。', '确认消毒（已清场）', () => {
       AHU.mode = 'SANITIZE';
       AHU.alarms.unshift({ code: 'E-000', name: '进入消毒模式', level: 3, time: new Date().toTimeString().slice(0, 8), acked: false, active: false });
       render(); renderChrome();
