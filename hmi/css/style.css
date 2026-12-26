@@ -135,6 +135,16 @@ a{color:inherit;text-decoration:none}
 .oz-step.on{background:rgba(167,139,250,.12);border-color:rgba(167,139,250,.4);color:#ddd6fe}
 .oz-step.on b{color:var(--violet)}
 
+
+/* 季节工况 */
+.season-bar{display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap}
+.season-chip{font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;border:1px solid var(--line)}
+.season-chip.s-summer{background:rgba(251,191,36,.14);color:#fbbf24;border-color:rgba(251,191,36,.4)}
+.season-chip.s-winter{background:rgba(96,165,250,.14);color:#60a5fa;border-color:rgba(96,165,250,.4)}
+.season-chip.s-transition{background:rgba(52,211,153,.14);color:#34d399;border-color:rgba(52,211,153,.4)}
+.season-sp{font-size:12px;color:var(--dim)}
+.btn.season-confirm{height:36px;min-height:36px;font-size:13px;border-color:rgba(251,191,36,.5);color:#fbbf24}
+
 .modal .check{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--txt);
   padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);cursor:pointer}
 .modal .check input{width:20px;height:20px;accent-color:var(--bad)}

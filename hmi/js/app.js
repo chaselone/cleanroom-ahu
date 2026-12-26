@@ -94,6 +94,12 @@ function bindView() {
     };
   });
 
+  document.querySelectorAll('[data-season]').forEach((b) => {
+    b.onclick = () => setSeason(b.dataset.season);
+  });
+  const conf = document.querySelector('[data-season-confirm]');
+  if (conf) conf.onclick = () => { AHU.season = AHU.seasonPending; AHU.seasonPending = null; AHU.seasonHold = 0; render(); renderChrome(); };
+
   document.querySelectorAll('[data-mode]').forEach((b) => {
     b.onclick = () => setMode(b.dataset.mode);
   });
@@ -110,9 +116,12 @@ function setMode(mode) {
   if (mode === AHU.mode) return;
   /* 排残未完成不允许切任何模式（E-105） */
   if (AHU.mode === 'PURGE') {
-    const mm = String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0');
-    const ss = String(AHU.ozone.remain % 60).padStart(2, '0');
-    modal('排残未完成，不能切换模式', `当前浓度 ${AHU.pv.ozonePpm.toFixed(2)} ppm，需降至 0.1 ppm 以下。剩余 ${mm}:${ss}。<br>门禁在此期间保持锁定。`, '知道了', null);
+    modal('消毒进行中，不能切换模式', `消毒尚未结束后，必须先走完排残流程（消毒 60 min → 排残 30 min → 浓度达标）。<br>当前浓度 ${AHU.pv.ozonePpm.toFixed(2)} ppm，剩余 ${String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0')}:${String(AHU.ozone.remain % 60).padStart(2, '0')}。`, '知道了', null);
+    return;
+  }
+  /* 消毒只能从「停机」进：运行中直接进消毒会在风机未停、风阀未关严时把臭氧送进洁净区 */
+  if (mode === 'SANITIZE' && AHU.mode !== 'OFF') {
+    modal('需先停机', '消毒只允许从「停机」状态启动。<br>运行 → 消毒必须经过：停止 → 30 s 吹扫 → 风机停、风阀全关 → 才能启臭氧。<br>直接切换会在风机仍在送风、风阀未关严时把臭氧送进洁净区或排向走廊。<br><br>请先按「停止」，等吹扫结束后再进消毒。', '知道了', null);
     return;
   }
   if (mode === 'SANITIZE') {
@@ -128,6 +137,21 @@ function setMode(mode) {
     ? '启动顺序：开新风阀 → 延时 10 s → 启风机 → 延时 15 s → 投入温湿度控制。防冻开关断开时禁止启动。'
     : mode === 'OFF' ? '停止顺序：关加湿与冷热阀 → 延时 30 s 吹扫 → 停风机 → 关新风阀。' : '值班模式维持 +5 Pa 正压，不控温湿度。',
     '确认切换', () => { AHU.mode = mode; render(); renderChrome(); });
+}
+
+/* ---- 交互：季节工况 ---- */
+function setSeason(v) {
+  if (v === 'auto') {
+    AHU.seasonMode = 'auto';
+    AHU.seasonHold = 0;
+    modal('切换为自动判定？', '自动模式按室外温度判定工况：<b>日均 ≥20 ℃ 判夏季、≤10 ℃ 判冬季、其间为过渡季</b>。<br>判定结果只作建议，实际切换仍需工程师确认，防止天气反复导致工况来回跳。', '确认', () => { render(); renderChrome(); });
+    return;
+  }
+  const label = { summer: '夏季', winter: '冬季' }[v];
+  modal(`强制切到${label}工况？`, v === 'summer'
+    ? '夏季工况：表冷除湿 + 加热再热，加湿阀强制关闭，湿度按回风含湿量控制。'
+    : '冬季工况：加热 + 干蒸汽加湿，表冷不参与除湿，室外低温时新风比按下限运行。',
+    '确认切换', () => { AHU.seasonMode = v; AHU.season = v; AHU.seasonPending = null; render(); renderChrome(); });
 }
 
 /* ---- 交互：改参数（范围校验 + 角色校验 + 本机流水）---- */

@@ -12,11 +12,16 @@ const AHU = {
     roomTemp: 22.4, roomRH: 51.8,
     roomDP: 10.6, staticP: 618, airflow: 17840, ach: 29.7,
     coilTemp: 12.5,
-    ozonePpm: 0.0
+    ozonePpm: 0.0,
+    outdoorTemp: 32.6
   },
 
   out: { coolValve: 41, heatValve: 0, humidValve: 16, vfd: 43.0, freshDamper: 34, returnDamper: 66, exhaustDamper: 18 },
 
+  season: 'summer',                 // summer | winter | transition（控制用的实际工况）
+  seasonMode: 'auto',               // auto | summer | winter（用户选择）
+  seasonPending: null,              // 自动判定出的建议工况，等工程师确认
+  seasonHold: 0,
   ozone: { on: false, remain: 0, phase: 'idle', totalMin: 0 },  // phase: idle | sanitize | purge；remain 单位秒
   dehumid: false,                            // 当前是否处于除湿+再热工况
 
@@ -77,7 +82,7 @@ function tickAHU() {
   /* 除湿被控量 = 回风含湿量（目标 8.3 g/kg，对应 22 ℃/50 %RH），带 0.5/0.2 死区
      用送风 RH 做判据是正反馈：气温降低时 RH 反而升高 */
   const dRet = humidityRatio(pv.returnTemp, pv.returnRH);
-  if (running) {
+  if (running && AHU.season === 'summer') {
     if (dRet > 8.8) AHU.dehumid = true;
     else if (dRet < 8.5) AHU.dehumid = false;
   } else {
@@ -108,8 +113,8 @@ function tickAHU() {
   pv.supplyTemp += (26.1 - pv.supplyTemp) * 0.012 - cooling * 0.06 + heating * 0.05 + (Math.random() - 0.5) * 0.04;
   pv.supplyTemp = +Math.max(-5, Math.min(45, pv.supplyTemp)).toFixed(2);
 
-  /* --- 湿度 --- */
-  if (running) {
+  /* --- 湿度：夏季不投加湿（除湿工况），冬季与过渡季才加湿 --- */
+  if (running && AHU.season !== 'summer') {
     const rhErr = sp.rh - pv.supplyRH;
     out.humidValve = rhErr > 0 ? Math.max(0, Math.min(100, out.humidValve + rhErr * 0.35)) : 0;
     if (out.heatValve > 70) out.humidValve = 0;
@@ -169,6 +174,22 @@ function tickAHU() {
     AHU.ozone.phase = 'idle';
     AHU.ozone.remain = 0;
     pv.ozonePpm = Math.max(0, pv.ozonePpm - 0.05);
+  }
+
+  /* --- 季节工况：室外温度决定；自动模式需连续确认才给建议，切换必须人工点头 --- */
+  pv.outdoorTemp = +(pv.outdoorTemp + (Math.random() - 0.5) * 0.06).toFixed(1);
+  const tOut = pv.outdoorTemp;
+  const suggest = tOut >= 20 ? 'summer' : tOut <= 10 ? 'winter' : 'transition';
+  if (AHU.seasonMode !== 'auto') {
+    AHU.season = AHU.seasonMode;
+    AHU.seasonPending = null;
+    AHU.seasonHold = 0;
+  } else if (suggest !== AHU.season) {
+    AHU.seasonHold += 1;
+    if (AHU.seasonHold >= 8) AHU.seasonPending = suggest;   // 演示压缩为 8 s，实际为连续 7 天日均
+  } else {
+    AHU.seasonHold = 0;
+    AHU.seasonPending = null;
   }
 
   /* --- 负压倒灌：无条件立即报警，正负分开计数 --- */

@@ -1,3 +1,7 @@
+function seasonName(k) {
+  return { summer: '夏季', winter: '冬季', transition: '过渡季' }[k] || '未知';
+}
+
 /* 视图层：每个函数返回一屏 HTML */
 
 const V = {
@@ -24,7 +28,12 @@ const V = {
         <button class="btn big violet" data-mode="SANITIZE">臭氧消毒</button>
         <button class="btn big danger" data-estop>急停</button>
       </div>
-      <div class="master-hint">急停需长按 1 秒（松手取消）；臭氧消毒需勾选「已清场」；排残未完成时不能切模式</div>
+      <div class="season-bar">
+        <span class="season-chip s-${AHU.season}">${seasonName(AHU.season)}工况</span>
+        <span class="season-sp">室外 ${p.outdoorTemp.toFixed(1)} ℃ · ${AHU.seasonMode === 'auto' ? '自动判定' : '手动锁定'}</span>
+        ${AHU.seasonPending ? `<button class="btn ghost season-confirm" data-season-confirm>建议切换到${seasonName(AHU.seasonPending)} · 确认</button>` : ''}
+      </div>
+      <div class="master-hint">急停需长按 1 秒（松手取消）；<b>消毒只能从「停止」进入</b>，运行中会要求先停机吹扫；排残未完成不能切模式</div>
     </div>
 
     <div class="grid g4 four-kpi">
@@ -180,7 +189,7 @@ const V = {
     <div class="card" style="padding:10px">
       <div class="card-hd" style="padding:0 6px 8px">
         <h2>机组流程 AHU-01</h2>
-        <span class="sp">${AHU.dehumid ? C.pill('除湿+再热', 'warn') + ' ' : ''}${AHU.ozone.on ? C.pill('臭氧中', 'bad') + ' ' : ''}${C.pill(modeName(AHU.mode), AHU.mode === 'RUN' ? 'ok' : AHU.mode === 'FAULT' ? 'bad' : AHU.mode === 'STANDBY' ? 'info' : '')}</span>
+        <span class="sp">${C.pill(seasonName(AHU.season), AHU.season === 'summer' ? 'warn' : 'info')} ${AHU.dehumid ? C.pill('除湿+再热', 'warn') + ' ' : ''}${AHU.ozone.on ? C.pill('臭氧中', 'bad') + ' ' : ''}${C.pill(modeName(AHU.mode), AHU.mode === 'RUN' ? 'ok' : AHU.mode === 'FAULT' ? 'bad' : AHU.mode === 'STANDBY' ? 'info' : '')}</span>
       </div>
       <div class="pid-wrap">
         <svg viewBox="0 0 1000 440" preserveAspectRatio="xMidYMid meet">
@@ -365,7 +374,8 @@ const V = {
           <tr><td>比例 Kp / 积分 Ti / 微分 Td</td><td class="num">3.0 / 120 s / 20 s</td></tr>
           <tr><td>当前输出</td><td class="num">表冷 ${AHU.out.coolValve.toFixed(0)} % / 加热 ${AHU.out.heatValve.toFixed(0)} %</td></tr>
           <tr><td>死区</td><td class="num">±0.8 ℃（双阀互斥）</td></tr>
-          <tr><td>除湿工况</td><td>${AHU.dehumid ? '<b style="color:var(--warn)">除湿 + 再热中</b>：表冷压至露点，加热补回送风温度，此时双阀互斥解除' : '未触发（RH 超上限 2 %RH 才启动）'}</td></tr>
+          <tr><td>季节工况</td><td>${seasonName(AHU.season)} · ${AHU.seasonMode === 'auto' ? '自动判定（需人工确认）' : '手动锁定'}</td></tr>
+          <tr><td>除湿工况</td><td>${AHU.season !== 'summer' ? '当前非夏季工况，除湿回路不投入' : AHU.dehumid ? '<b style="color:var(--warn)">除湿 + 再热中</b>：表冷压至露点，加热补回送风温度，双阀互斥解除' : '未触发（回风含湿量 &gt; 8.8 g/kg 才启动）'}</td></tr>
         </table>
       </div>
       <div class="card">
@@ -376,7 +386,7 @@ const V = {
           <tr><td>测量值 PV</td><td class="num">${p.supplyRH.toFixed(1)} %RH</td></tr>
           <tr><td>偏差 e</td><td class="num">${(p.supplyRH - s.rh).toFixed(1)} %RH</td></tr>
           <tr><td>加湿阀输出</td><td class="num">${AHU.out.humidValve.toFixed(0)} %</td></tr>
-          <tr><td>除湿方式</td><td>表冷降温至露点以下</td></tr>
+          <tr><td>除湿方式</td><td>${AHU.season === 'summer' ? '表冷降温至露点以下 + 再热补温' : '本季不除湿'}</td></tr>
           <tr><td>互锁</td><td>风机停 或 加热 &gt;70 % 或 除湿工况 → 加湿关闭</td></tr>
         </table>
       </div>
@@ -532,6 +542,10 @@ const V = {
         运行 → 停止：先关加湿与冷热阀，延时 30 s 吹扫后停风机。停止 → 运行：先开新风阀，延时 10 s 启风机。
         防冻开关断开时禁止启动。
       </div>
+      <div class="note" style="color:#fca5a5">
+        <b>消毒与运行不可直接切换</b>：必须 运行 → 停止（30 s 吹扫，风机停、风阀全关）→ 消毒。
+        运行中直接点消毒会被拦下，见 §5 转换约束。
+      </div>
     </div>
 
     <div class="card">
@@ -543,6 +557,25 @@ const V = {
         ${row('房间压差设定', 'dp', AHU.sp.dp, 'Pa', '5~20', '操作员')}
         ${row('值班频率', 'vfdStandby', AHU.sp.vfdStandby, 'Hz', '20~35', '工程师')}
       </table>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>季节工况</h2><span class="sp">当前 ${seasonName(AHU.season)} · 室外 ${AHU.pv.outdoorTemp.toFixed(1)} ℃</span></div>
+      <div class="btn-row">
+        <button class="btn ${AHU.seasonMode === 'auto' ? 'primary' : ''}" data-season="auto">自动判定</button>
+        <button class="btn ${AHU.seasonMode === 'summer' ? 'primary' : ''}" data-season="summer">强制夏季</button>
+        <button class="btn ${AHU.seasonMode === 'winter' ? 'primary' : ''}" data-season="winter">强制冬季</button>
+      </div>
+      <table>
+        <tr><th>工况</th><th>温度</th><th>湿度</th><th>新风</th></tr>
+        <tr><td>夏季（日均 ≥20 ℃）</td><td>表冷降温 + 再热补温</td><td>回风含湿量控制，加湿禁用</td><td>按 CO₂/洁净度，取上限</td></tr>
+        <tr><td>过渡季（10~20 ℃）</td><td>表冷微调</td><td>仅加湿，不除湿</td><td>优先新风免费冷却</td></tr>
+        <tr><td>冬季（日均 ≤10 ℃）</td><td>加热为主</td><td>干蒸汽加湿</td><td>压到最小新风比节能</td></tr>
+      </table>
+      <div class="note">
+        自动判定要求<b>连续 7 天日均</b>满足条件（演示里压缩成 8 s），且只给建议、不自动切换，
+        防止天气反复导致工况来回跳。判定结果需工程师点确认才生效。
+      </div>
     </div>
 
     <div class="card">
