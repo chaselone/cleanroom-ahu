@@ -43,6 +43,32 @@ const V = {
       <div class="card">${C.kpi('换气次数', p.ach.toFixed(1), '次/h', `风量 ${p.airflow.toLocaleString()} m³/h`)}</div>
     </div>
 
+    <div class="card">
+      <div class="card-hd"><h2>冷热源 · 厂务侧</h2><span class="sp">机组只取用，不产生</span></div>
+      <div class="grid g4" style="gap:10px">
+        <div>
+          <div style="font-size:12px;color:#7d8b9c">冷冻水（冷源）</div>
+          <div class="num" style="font-size:15px">7.0 / ${AHU.source.chwReturn.toFixed(1)} ℃</div>
+          <div style="font-size:12px;color:#7d8b9c">TV-101 ${AHU.out.coolValve.toFixed(0)} % · ${AHU.source.flow && AHU.out.coolValve > 1 ? '有水流动' : '无水流'}</div>
+        </div>
+        <div>
+          <div style="font-size:12px;color:#7d8b9c">热水（热源）</div>
+          <div class="num" style="font-size:15px">${AHU.source.hwSupply.toFixed(0)} / ${AHU.source.hwReturn.toFixed(1)} ℃</div>
+          <div style="font-size:12px;color:#7d8b9c">TV-102 ${AHU.out.heatValve.toFixed(0)} %</div>
+        </div>
+        <div>
+          <div style="font-size:12px;color:#7d8b9c">干蒸汽（加湿）</div>
+          <div class="num" style="font-size:15px">${AHU.source.steam.toFixed(2)} MPa</div>
+          <div style="font-size:12px;color:#7d8b9c">HV-101 ${AHU.out.humidValve.toFixed(0)} %</div>
+        </div>
+        <div>
+          <div style="font-size:12px;color:#7d8b9c">电再热（除湿用）</div>
+          <div class="num" style="font-size:15px">${AHU.source.reheatKw.toFixed(1)} / 64.5 kW</div>
+          <div style="font-size:12px;color:#7d8b9c">${AHU.source.reheatKw > 0 ? '分 3 级投切' : '未投用'}</div>
+        </div>
+      </div>
+    </div>
+
     <div class="grid g-2-1">
       <div class="card">
         <div class="card-hd"><h2>机组状态</h2><span class="sp">采样 1 s</span></div>
@@ -195,7 +221,7 @@ const V = {
         <svg viewBox="0 0 1000 440" preserveAspectRatio="xMidYMid meet">
           <!-- 主风管 -->
           <rect x="60" y="${D}" width="900" height="${DB - D}" fill="#0d141c" stroke="${line}" stroke-width="1.5"/>
-          ${ozMode ? ozoneMotes() : flowMotes()}
+          ${ozMode ? ozoneMotes() : (p.airflow > 500 ? flowMotes() : '')}
 
           <!-- 新风入口 -->
           <path d="M 30 ${D + 30} l 26 0" stroke="${line}" stroke-width="2"/>

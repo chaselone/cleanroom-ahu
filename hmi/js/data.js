@@ -2,7 +2,7 @@
    真实固件里这一层换成 Modbus/ADC 读取，其余代码不用改。 */
 
 const AHU = {
-  mode: 'STANDBY',                   // OFF | STANDBY | RUN | SANITIZE | PURGE | FAULT（上电进值班，不自动回原模式）
+  mode: 'OFF',                       // OFF | STANDBY | RUN | SANITIZE | PURGE | FAULT（首次上电=停机待命，断电恢复才进值班）
   comm: true,
   sp: { temp: 20, rh: 50, dp: 10, vfdStandby: 25 },
 
@@ -10,13 +10,17 @@ const AHU = {
     supplyTemp: 20.3, supplyRH: 49.2,
     returnTemp: 26.1, returnRH: 56.4,
     roomTemp: 22.4, roomRH: 51.8,
-    roomDP: 10.6, staticP: 618, airflow: 17840, ach: 29.7,
+    roomDP: 8.2, staticP: 0, airflow: 0, ach: 0,
     coilTemp: 12.5,
     ozonePpm: 0.0,
     outdoorTemp: 32.6
   },
 
-  out: { coolValve: 41, heatValve: 0, humidValve: 16, vfd: 43.0, freshDamper: 34, returnDamper: 66, exhaustDamper: 18 },
+  out: { coolValve: 0, heatValve: 0, humidValve: 0, vfd: 0, freshDamper: 0, returnDamper: 0, exhaustDamper: 0 },
+
+  /* 冷热源（厂务侧，非本机组产生）：冷冻水 7/12 ℃、热水 60/50 ℃、干蒸汽 0.4 MPa、电再热 64.5 kW 三级 */
+  source: { chwSupply: 7.2, chwReturn: 12.1, hwSupply: 62.0, hwReturn: 51.2,
+            steam: 0.42, flow: true, reheatKw: 0 },
 
   season: 'summer',                 // summer | winter | transition（控制用的实际工况）
   seasonMode: 'auto',               // auto | summer | winter（用户选择）
@@ -149,6 +153,19 @@ function tickAHU() {
     out.returnDamper = Math.max(20, Math.min(95, out.returnDamper - (sp.dp * 0.5 - pv.roomDP) * 2.0));
   }
   pv.roomDP = +(pv.roomDP + dpErr * 0.05 + (Math.random() - 0.5) * 0.1).toFixed(1);
+
+  /* --- 停机：关加湿与冷热阀、关三阀（§5 停机顺序） --- */
+  if (AHU.mode === 'OFF' || AHU.mode === 'FAULT') {
+    out.freshDamper = Math.max(0, out.freshDamper - 10);
+    out.returnDamper = Math.max(0, out.returnDamper - 10);
+    out.exhaustDamper = Math.max(0, out.exhaustDamper - 10);
+  }
+
+  /* --- 冷热源侧：由阀位与水流推导，供界面显示 --- */
+  AHU.source.reheatKw = AHU.dehumid ? Math.round(out.heatValve / 100 * 645) / 10 : 0;
+  AHU.source.chwReturn = 7.2 + out.coolValve / 100 * 5.4 + (Math.random() - 0.5) * 0.15;
+  AHU.source.hwReturn = 62.0 - out.heatValve / 100 * 11.2 + (Math.random() - 0.5) * 0.3;
+  AHU.source.flow = out.coolValve > 1 || out.heatValve > 1;
 
   /* --- 臭氧消毒 60 min → 自动进排残 30 min → 浓度达标回值班 --- */
   const purging = purgingNow;
