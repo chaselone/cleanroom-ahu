@@ -47,24 +47,24 @@ const V = {
       <div class="card-hd"><h2>冷热源 · 厂务侧</h2><span class="sp">机组只取用，不产生</span></div>
       <div class="grid g4" style="gap:10px">
         <div>
-          <div style="font-size:12px;color:#7d8b9c">冷冻水（冷源）</div>
-          <div class="num" style="font-size:15px">7.0 / ${AHU.source.chwReturn.toFixed(1)} ℃</div>
-          <div style="font-size:12px;color:#7d8b9c">TV-101 ${AHU.out.coolValve.toFixed(0)} % · ${AHU.source.flow && AHU.out.coolValve > 1 ? '有水流动' : '无水流'}</div>
+          <div style="font-size:12px;color:#7d8b9c">冷水机组 ×3（1 台热泵）</div>
+          <div class="num" style="font-size:15px">${AHU.source.chillerOn}/3 运行 · 热泵${AHU.source.hpMode === 'heat' ? '制热' : '制冷'}</div>
+          <div style="font-size:12px;color:#7d8b9c">冷冻水 7.0 / ${AHU.source.chwReturn.toFixed(1)} ℃ · ${AHU.source.flow ? '有水流动' : '无水流'}</div>
         </div>
         <div>
-          <div style="font-size:12px;color:#7d8b9c">热水（热源）</div>
-          <div class="num" style="font-size:15px">${AHU.source.hwSupply.toFixed(0)} / ${AHU.source.hwReturn.toFixed(1)} ℃</div>
+          <div style="font-size:12px;color:#7d8b9c">${AHU.season === 'winter' ? '市政供热' : '市政供热（夏季停供）'}</div>
+          <div class="num" style="font-size:15px">${AHU.season === 'winter' ? AHU.source.hwSupply.toFixed(0) + ' / ' + AHU.source.hwReturn.toFixed(1) + ' ℃' : '已停供'}</div>
           <div style="font-size:12px;color:#7d8b9c">TV-102 ${AHU.out.heatValve.toFixed(0)} %</div>
         </div>
         <div>
-          <div style="font-size:12px;color:#7d8b9c">干蒸汽（加湿）</div>
+          <div style="font-size:12px;color:#7d8b9c">纯蒸汽加湿</div>
           <div class="num" style="font-size:15px">${AHU.source.steam.toFixed(2)} MPa</div>
           <div style="font-size:12px;color:#7d8b9c">HV-101 ${AHU.out.humidValve.toFixed(0)} %</div>
         </div>
         <div>
-          <div style="font-size:12px;color:#7d8b9c">电再热（除湿用）</div>
+          <div style="font-size:12px;color:#7d8b9c">再热（除湿时投用）</div>
           <div class="num" style="font-size:15px">${AHU.source.reheatKw.toFixed(1)} / 64.5 kW</div>
-          <div style="font-size:12px;color:#7d8b9c">${AHU.source.reheatKw > 0 ? '分 3 级投切' : '未投用'}</div>
+          <div style="font-size:12px;color:#7d8b9c">${AHU.source.reheatFrom === 'hp' ? '热泵冷凝热优先' : AHU.source.reheatKw > 0 ? '电再热 3 级投切' : '未投用'}</div>
         </div>
       </div>
     </div>

@@ -19,8 +19,10 @@ const AHU = {
   out: { coolValve: 0, heatValve: 0, humidValve: 0, vfd: 0, freshDamper: 0, returnDamper: 0, exhaustDamper: 0 },
 
   /* 冷热源（厂务侧，非本机组产生）：冷冻水 7/12 ℃、热水 60/50 ℃、干蒸汽 0.4 MPa、电再热 64.5 kW 三级 */
-  source: { chwSupply: 7.2, chwReturn: 12.1, hwSupply: 62.0, hwReturn: 51.2,
-            steam: 0.42, flow: true, reheatKw: 0 },
+  /* 现场实际：夏季 3 台冷水机组（1 台热泵）供 7/12 ℃；冬季市政供热；纯蒸汽加湿；电再热 64.5 kW 三级 */
+  source: { chwSupply: 7.0, chwReturn: 12.1, hwSupply: 62.0, hwReturn: 51.2,
+            steam: 0.42, flow: true, reheatKw: 0, reheatFrom: 'electric',
+            chillerOn: 3, hpMode: 'cool' },
 
   season: 'summer',                 // summer | winter | transition（控制用的实际工况）
   seasonMode: 'auto',               // auto | summer | winter（用户选择）
@@ -161,8 +163,21 @@ function tickAHU() {
     out.exhaustDamper = Math.max(0, out.exhaustDamper - 10);
   }
 
+  /* --- 冬季禁止表冷（L-37）、冷源不可用禁表冷（L-31） --- */
+  if (AHU.season === 'winter') out.coolValve = Math.max(0, out.coolValve - 12);
+  if (!AHU.source.flow && out.coolValve > 0) out.coolValve = Math.max(0, out.coolValve - 10);
+  if (AHU.season === 'winter' && out.heatValve === 0 && AHU.mode === 'RUN' && !AHU.dehumid) {
+    /* 冬季加热是主回路，不该为 0；这里只做兜底提示，不强制 */
+  }
+
   /* --- 冷热源侧：由阀位与水流推导，供界面显示 --- */
   AHU.source.reheatKw = AHU.dehumid ? Math.round(out.heatValve / 100 * 645) / 10 : 0;
+  AHU.source.reheatFrom = AHU.season === 'summer' && AHU.dehumid ? 'hp' : 'electric';
+  /* 冷机台数随负荷：夏季满负荷 3 台，过渡季 1~2 台，冬季全停 */
+  AHU.source.chillerOn = AHU.season === 'winter' ? 0
+    : AHU.mode === 'OFF' || AHU.mode === 'FAULT' ? 0
+    : AHU.season === 'summer' ? (out.coolValve > 30 ? 3 : out.coolValve > 5 ? 2 : 1) : 1;
+  AHU.source.hpMode = AHU.season === 'winter' ? 'heat' : 'cool';
   AHU.source.chwReturn = 7.2 + out.coolValve / 100 * 5.4 + (Math.random() - 0.5) * 0.15;
   AHU.source.hwReturn = 62.0 - out.heatValve / 100 * 11.2 + (Math.random() - 0.5) * 0.3;
   AHU.source.flow = out.coolValve > 1 || out.heatValve > 1;
