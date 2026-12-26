@@ -7,6 +7,7 @@ const ROUTES = {
   airflow:  { title: '风量与压差', render: () => V.airflow(), after: drawAirflow },
   filters:  { title: '过滤器', render: () => V.filters() },
   alarms:   { title: '报警', render: () => V.alarms() },
+  config:   { title: '机组组态', render: () => V.config() },
   settings: { title: '参数设置', render: () => V.settings() }
 };
 
@@ -94,6 +95,35 @@ function bindView() {
       if (a) { a.acked = true; render(); renderChrome(); }
     };
   });
+
+  /* 组态选择：选完立刻重算点位/联锁/通讯，并落盘 */
+  document.querySelectorAll('[data-cfg]').forEach((b) => {
+    b.onclick = () => {
+      const [key, id] = b.dataset.cfg.split(':');
+      const cfg = loadConfig();
+      if (cfg[key] === id) return;
+      const before = computeConfig(cfg);
+      cfg[key] = id;
+      saveConfig(cfg);
+      const after = computeConfig(cfg);
+      const dIO = after.io.total - before.io.total;
+      AHU.alarms.unshift({ code: 'E-510', name: `组态变更：${b.dataset.name}`,
+        level: 3, time: new Date().toTimeString().slice(0, 8), acked: false, active: false });
+      render(); renderChrome();
+      modal('组态已变更', `已切换为「${b.dataset.name}」。<br>点位数 ${before.io.total} → <b>${after.io.total}</b>（${dIO >= 0 ? '+' : ''}${dIO}）。<br>启用联锁 ${before.on.length} → <b>${after.on.length}</b> 条，因组态取消 ${after.off.length} 条。<br><br>变更已写入组态记录，施工前请把「施工对接清单」交底。`, '知道了', null);
+    };
+  });
+  const cp = document.querySelector('[data-cfg-copy]');
+  if (cp) cp.onclick = () => {
+    const txt = configSummaryText(loadConfig());
+    const ta = document.createElement('textarea');
+    ta.value = txt; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+    modal('组态摘要已复制', '可直接粘贴给施工单位或自控报价方。', '知道了', null);
+  };
+  const rs = document.querySelector('[data-cfg-reset]');
+  if (rs) rs.onclick = () => { saveConfig({ ...DEFAULT_CONFIG }); render(); modal('已恢复默认组态', '恢复为当前现场配置（集中冷冻水 + 市政供热 + 纯蒸汽 + 电再热）。', '知道了', null); };
 
   document.querySelectorAll('[data-season]').forEach((b) => {
     b.onclick = () => setSeason(b.dataset.season);

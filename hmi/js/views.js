@@ -6,6 +6,12 @@ function seasonName(k) {
 
 const V = {
   /* ---------- 1 总览 ---------- */
+  /* 组态开关：选了才显示对应功能，避免"界面有、机组没装" */
+  has(key, val) {
+    const cfg = loadConfig();
+    return cfg[key] === val;
+  },
+
   overview() {
     const p = AHU.pv, s = AHU.sp;
     const act = activeAlarms();
@@ -25,8 +31,11 @@ const V = {
         <button class="btn big ok" data-mode="RUN" ${AHU.mode === 'RUN' ? 'disabled' : ''}>启动</button>
         <button class="btn big ghost" data-mode="STANDBY" ${AHU.mode === 'STANDBY' ? 'disabled' : ''}>值班</button>
         <button class="btn big ghost" data-mode="OFF" ${AHU.mode === 'OFF' ? 'disabled' : ''}>停止</button>
-        <button class="btn big violet" data-mode="SANITIZE">臭氧消毒</button>
+        ${V.has('ozone', 'yes') ? '<button class="btn big violet" data-mode="SANITIZE">臭氧消毒</button>' : ''}
         <button class="btn big danger" data-estop>急停</button>
+      </div>
+      <div class="season-bar" style="margin-bottom:6px">
+        <span class="season-sp" style="opacity:.8">组态：${CONFIG_SCHEMA.slice(0, 3).map((d) => { const o = optionOf(d.key, loadConfig()[d.key]); return o ? o.label : ''; }).join(' / ')}</span>
       </div>
       <div class="season-bar">
         <span class="season-chip s-${AHU.season}">${seasonName(AHU.season)}工况</span>
@@ -544,6 +553,123 @@ const V = {
     </div>`;
   },
 
+  /* ---------- 6 机组组态 ---------- */
+  config() {
+    const cfg = loadConfig();
+    const c = computeConfig(cfg);
+
+    const dims = CONFIG_SCHEMA.map((d) => {
+      const cur = optionOf(d.key, cfg[d.key]);
+      const chips = d.options.map((o) => {
+        const act = o.id === cfg[d.key];
+        return `<button class="cfg-opt${act ? ' on' : ''}" data-cfg="${d.key}:${o.id}" data-name="${o.label}">
+          ${act ? '<i class="cfg-dot"></i>' : ''}${o.label}</button>`;
+      }).join('');
+      return `<div class="cfg-row">
+        <div class="cfg-label"><b>${d.name}</b><span>${d.hint}</span></div>
+        <div class="cfg-chips">${chips}</div>
+      </div>`;
+    }).join('');
+
+    const pointRows = [
+      ['AI 模拟量输入', c.io.AI], ['AO 模拟量输出', c.io.AO],
+      ['DI 开关量输入', c.io.DI], ['DO 开关量输出', c.io.DO]
+    ].map(([k, n]) => `<tr><td>${k}</td><td class="num">${n}</td></tr>`).join('');
+
+    const onList = c.on.length
+      ? c.on.map((x) => `<li>${x}</li>`).join('')
+      : '<li class="empty">无</li>';
+    const offList = c.off.length
+      ? c.off.map((x) => `<li style="color:#f87171">${x}（已取消）</li>`).join('')
+      : '<li class="empty">无</li>';
+
+    const commList = c.comms.length
+      ? c.comms.map((x) => `<li>${x}</li>`).join('')
+      : '<li class="empty">本组态无通讯需求</li>';
+
+    const stepGroups = CONFIG_SCHEMA.map((d) => {
+      const o = optionOf(d.key, cfg[d.key]);
+      if (!o || !o.step) return '';
+      return `<div class="cfg-step">
+        <div class="cfg-step-hd"><b>${d.name} · ${o.label}</b></div>
+        <div class="cfg-step-signal">${o.signal || '—'}</div>
+        <div class="cfg-step-wire">接线：${o.wire || '—'}</div>
+        <ol>${o.step.map((s) => `<li>${s}</li>`).join('')}</ol>
+      </div>`;
+    }).join('');
+
+    const conf = configConflicts(cfg);
+    const blockN = conf.filter((x) => x.level === 'block').length;
+    const confCard = conf.length ? `
+    <div class="card" style="border-color:${blockN ? '#7f1d1d' : '#3b2f13'}">
+      <div class="card-hd"><h2>组合冲突检查</h2><span class="sp">${blockN ? `阻断 ${blockN} 条` : '无阻断'} · 提示 ${conf.length - blockN} 条</span></div>
+      ${conf.map((x) => `<div class="cfg-conf ${x.level}">
+        <b>${x.level === 'block' ? '✕ 阻断' : '! 提示'}　${x.text}</b>
+        <span>${x.why}</span>
+      </div>`).join('')}
+    </div>` : '';
+
+    const riskList = c.risks.length
+      ? c.risks.map((r) => `<li>${r}</li>`).join('')
+      : '<li class="empty">无</li>';
+
+    return `
+    <div class="card">
+      <div class="card-hd"><h2>机组组态 · 选型与对接</h2><span class="sp">选定后自动算点位、联锁与通讯</span></div>
+      <div class="note" style="margin-bottom:14px">
+        这台机组是通用平台：冷源、热源、加湿、再热、除湿、风机、通讯都能换。选型不是勾个选项就完，
+        <b>每选一项都会同时改变四件事</b>：需要的点位、启用或取消的联锁、通讯对接方式、施工与调试步骤。
+        下面全部按当前选择实时计算，改完可一键复制摘要交给施工单位。
+      </div>
+      ${dims}
+      ${confCard}
+      <div class="cfg-actions">
+        <button class="btn ghost" data-cfg-copy style="height:44px">复制组态摘要</button>
+        <button class="btn ghost" data-cfg-reset style="height:44px">恢复现场默认</button>
+        <span class="sp">当前 ${c.io.total} 点 · 启用联锁 ${c.on.length} 条</span>
+      </div>
+    </div>
+
+    <div class="grid g3">
+      <div class="card">
+        <div class="card-hd"><h2>点位合计</h2><span class="sp">按本组态</span></div>
+        <table>
+          <tr><th>类型</th><th>点数</th></tr>
+          ${pointRows}
+          <tr><td><b>合计</b></td><td class="num"><b>${c.io.total}</b></td></tr>
+        </table>
+        <div class="note">点位变化会直接改变 PLC/扩展模块数量与报价，增减都在这里体现。</div>
+      </div>
+      <div class="card">
+        <div class="card-hd"><h2>启用的联锁</h2><span class="sp">${c.on.length} 条</span></div>
+        <ul class="cfg-list">${onList}</ul>
+      </div>
+      <div class="card">
+        <div class="card-hd"><h2>因组态取消的联锁</h2><span class="sp">${c.off.length} 条</span></div>
+        <ul class="cfg-list">${offList}</ul>
+        <div class="note">取消的联锁必须写进验收单，说明"该保护由谁承担"，不能悄悄消失。</div>
+      </div>
+    </div>
+
+    <div class="grid g-2-1">
+      <div class="card">
+        <div class="card-hd"><h2>施工与调试清单</h2><span class="sp">按维度分组</span></div>
+        ${stepGroups}
+      </div>
+      <div class="card">
+        <div class="card-hd"><h2>通讯对接</h2><span class="sp">${c.comms.length} 项</span></div>
+        <ul class="cfg-list">${commList}</ul>
+        <div class="card-hd" style="margin-top:14px"><h2>风险与现场确认</h2></div>
+        <ul class="cfg-list risk">${riskList}</ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>新增点位清单</h2><span class="sp">与本组态对应</span></div>
+      <ul class="cfg-list two-col">${c.points.map((x) => `<li>${x}</li>`).join('')}</ul>
+    </div>`;
+  },
+
   /* ---------- 7 参数设置 ---------- */
   settings() {
     const row = (label, key, val, unit, range, perm) => `
@@ -562,7 +688,7 @@ const V = {
         <button class="btn ${AHU.mode === 'RUN' ? 'primary' : ''}" data-mode="RUN">运行</button>
         <button class="btn ${AHU.mode === 'STANDBY' ? 'primary' : ''}" data-mode="STANDBY">值班</button>
         <button class="btn ${AHU.mode === 'OFF' ? 'primary' : ''}" data-mode="OFF">停止</button>
-        <button class="btn danger" data-mode="SANITIZE">消毒（需二次确认）</button>
+        ${V.has('ozone', 'yes') ? '<button class="btn danger" data-mode="SANITIZE">消毒（需二次确认）</button>' : '<div class="note">本机组组态未配臭氧发生器，消毒入口已隐藏。</div>'}
       </div>
       <div class="note">
         运行 → 停止：先关加湿与冷热阀，延时 30 s 吹扫后停风机。停止 → 运行：先开新风阀，延时 10 s 启风机。
