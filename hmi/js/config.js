@@ -803,7 +803,17 @@ function configConflicts(cfg) {
   const out = [];
   const has = (k, v) => cfg[k] === v;
   const oneOf = (k, list) => list.indexOf(cfg[k]) >= 0;
-  const add = (level, text, why) => out.push({ level, text, why });
+  /* ds r2-Q4：凡是牵动安全链（联锁集合、安全 DI/DO、急停/消防/防冻点位分配）的冲突，
+     一律按阻断处理，不能停在「提示」——提示级在工地上等于可忽略。 */
+  /* wb r2 P1-13-1：不靠中文关键词扫描升级（改一个字就掉回提示、无关冲突也会误升），
+     改成显式冲突编号白名单：凡编号落在安全链集合里的一律阻断。 */
+  const SAFE_CONFLICT_IDS = ['C-00', 'C-01', 'C-02', 'C-07', 'C-09'];   /* 门禁、无风禁加热、冷热对打、臭氧共存、共享超温 */
+  const add = (level, text, why) => {
+    const id = (text.match(/^C-\d+/) || [''])[0];
+    const touch = SAFE_CONFLICT_IDS.indexOf(id) >= 0;
+    out.push({ level: touch ? 'block' : level, id: id || undefined, text,
+      why: touch && level !== 'block' ? why + '（' + id + ' 属安全链冲突，已升为阻断）' : why });
+  };
 
   /* ---------- 阻断级 ---------- */
   if (has('ozone', 'yes') && has('access', 'none'))

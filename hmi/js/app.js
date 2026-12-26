@@ -81,7 +81,9 @@ function renderChrome() {
   const ozppm = AI('ozone');
   const inGas = AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE';
   const stillGas = ozppm == null ? inGas : ozppm >= 0.1;
-  if (inGas || stillGas) {
+  /* 断线时不能因为「不在消毒/排残」就把条藏起来：可能仍有残臭氧，此时必须常驻「浓度未知 · 禁止进入」（ds r2-Q5） */
+  const ozFitted = (loadConfig().ozone === 'yes');
+  if (inGas || stillGas || (ozppm == null && ozFitted)) {
     const closing = AHU.mode === 'SANITIZE' && AHU.ozone.phase === 'closing';
     const mm = String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0');
     const ss = String(AHU.ozone.remain % 60).padStart(2, '0');
@@ -150,6 +152,17 @@ function bindView() {
   });
 
   /* 报警复位：只清「条件已消失」的；条件仍在的只做确认，不许清（ds 裁决第3条） */
+  document.querySelectorAll('[data-ack-all]').forEach((b) => {
+    b.onclick = () => { AHU.alarms.forEach((a) => { a.acked = true; }); render(); renderChrome(); };
+  });
+  document.querySelectorAll('[data-reset-all]').forEach((b) => {
+    b.onclick = () => {
+      resetAllAlarms();
+      render(); renderChrome();
+      if (AHU.mode !== 'FAULT') modal('已复位', '条件已消失的报警已清除；条件仍成立的一条都没动。', '知道了', null);
+      else modal('仍有条件成立的报警', '这些故障还没消失，机组保持故障态。先处理现场（复位变频器、关门、等盘管回升），再回来复位。', '知道了', null);
+    };
+  });
   document.querySelectorAll('[data-reset]').forEach((b) => {
     b.onclick = () => { resetAlarm(b.dataset.reset); render(); renderChrome(); };
   });
@@ -174,6 +187,10 @@ function bindView() {
   const applyBtn = document.querySelector('[data-cfg-apply]');
   if (applyBtn) applyBtn.onclick = () => {
     if (!CFG_DRAFT) return;
+    if (AHU.mode !== 'OFF') {
+      modal('运行中不能应用组态', `当前 <b>${{ RUN: '运行', STANDBY: '值班', SANITIZE: '消毒', PURGE: '排残', FAULT: '故障' }[AHU.mode] || AHU.mode}</b>。改 I/O 分配与安全联锁必须在停机状态生效——运行中落盘等于带电改线。<br><br>先停止机组（或走完排残），再回来点「应用并生效」；草稿会一直留着。`, '知道了', null);
+      return;
+    }
     const conf = configConflicts(CFG_DRAFT);
     const block = conf.filter((x) => x.level === 'block');
     if (block.length) {
@@ -200,6 +217,10 @@ function bindView() {
 
   const cp = document.querySelector('[data-cfg-copy]');
   if (cp) cp.onclick = () => {
+    if (CFG_DRAFT && cfgDirty()) {
+      modal('先处理草稿', `现在有 <b>${cfgDirty()} 项改动尚未生效</b>。摘要必须对应实际生效的组态——先点「应用并生效」或「放弃改动」，再复制。`, '知道了', null);
+      return;
+    }
     const txt = configSummaryText(loadConfig());
     const ta = document.createElement('textarea');
     ta.value = txt; document.body.appendChild(ta); ta.select();
@@ -288,21 +309,52 @@ function bindView() {
    1 s 定时器整页重写 innerHTML 会把按下的按钮换掉，click 丢失、长按失效。
    按下置忙（覆盖长按时长），抬手后 300 ms 恢复。 */
 let busyUntil = 0;
+/* ds r2-Q1：抬手必须把忙窗「收回」到 300 ms，不能 Math.max 叠在 4 s 上，
+   否则一次轻点也会让整页停更 4 s；pointerleave 不进解除（手指划过元素就会触发 leave）。 */
 document.addEventListener('pointerdown', () => { busyUntil = Date.now() + 4000; }, true);
-['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) =>
-  document.addEventListener(ev, () => { busyUntil = Math.max(busyUntil, Date.now() + 300); }, true));
+['pointerup', 'pointercancel'].forEach((ev) =>
+  document.addEventListener(ev, () => { busyUntil = Date.now() + 300; }, true));
 function uiBusy() { return Date.now() < busyUntil; }
 
 /* ---- 交互：切模式 ---- */
+/* 消毒/排残的受控退出（wb r2 P0-13-1：不能只剩硬急停一条路，那会连排风动力一起断掉） */
+function exitOzoneMode() {
+  if (AHU.mode === 'SANITIZE') {
+    modal('中止消毒并转排残？', '立即关闭臭氧发生器，转入强制排残：新风与排风全开、风机 50 Hz，<b>门禁保持锁定</b>，直到实测浓度 <0.1 ppm。洁净区可能仍有残留臭氧，不得进入。', '中止并排残', () => {
+      AHU.ozone.on = false; AHU.ozone.phase = 'purge'; AHU.mode = 'PURGE';
+      AHU.ozone.remain = 30 * 60; AHU.ozone.okT = 0; AHU.ozone.overT = 0;
+      raiseAlarm('E-105', '消毒被人工中止 · 转强制排残（门禁保持锁定）', 2, { key: 'E-105|abort', manual: true });
+      render(); renderChrome();
+    });
+    return;
+  }
+  const oz = AI('ozone');
+  if (oz == null || oz >= 0.1) {
+    modal('浓度未达标，不能停排风', `排残风机关掉就没人换气了。当前实测 ${oz == null ? '<b style="color:#f87171">断线</b>' : '<b>' + oz.toFixed(2) + ' ppm</b>'}，未达 0.1 ppm。<br><br>可以继续排残；若传感器本身有问题，由工程师持便携仪复测并在报警页签认后方可解除门禁。`, '继续排残', null);
+    return;
+  }
+  modal('结束排残并停机？', `实测 ${oz.toFixed(2)} ppm 已达标，停机后门禁解除。`, '确认停机', () => {
+    AHU.mode = 'OFF'; AHU.ozone.phase = 'idle'; clearAlarmActive('E-105');
+    render(); renderChrome();
+  });
+}
+
 function setMode(mode) {
   if (mode === AHU.mode) return;
+  if (mode === 'OFF' && (AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE')) { exitOzoneMode(); return; }
+  /* 逻辑层与界面同表拦截：FAULT 只允许去报警页复位后再启 */
+  const key = mode === 'RUN' ? 'start' : mode === 'STANDBY' ? 'standby' : mode === 'OFF' ? 'stop' : mode === 'SANITIZE' ? 'ozone' : '';
+  if (key && !allowedFrom(AHU.mode, key) && mode !== 'OFF') {
+    modal('当前状态不允许这一步', `机组在「${{OFF:'停机',RUN:'运行',STANDBY:'值班',SANITIZE:'消毒',PURGE:'排残',FAULT:'故障'}[AHU.mode]}」，不允许切到「${{RUN:'运行',STANDBY:'值班',OFF:'停机',SANITIZE:'消毒'}[mode]}」。<br>${AHU.mode === 'FAULT' ? '先到「报警」页确认并复位全部报警，机组退回停机后再启。' : AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE' ? '等消毒与排残走完、浓度降到 0.1 ppm 以下由系统放行。' : '按当前状态允许的按钮操作。'}`, '知道了', null);
+    return;
+  }
   /* 消毒进行中禁止切模式（L-17）：臭氧发生器还在产气，切走就把残臭氧送进洁净区 */
-  if (AHU.mode === 'SANITIZE') {
+  if (AHU.mode === 'SANITIZE' && mode !== 'OFF') {
     modal(AHU.ozone.phase === 'closing' ? '正在关阀密闭，不能切换模式' : '消毒进行中，不能切换模式', `${AHU.ozone.phase === 'closing' ? '三阀正在关闭、风机正在降速，臭氧尚未投入。此时切走会中断密闭过程。' : '臭氧发生器仍在运行，任何模式切换都会把残臭氧送进洁净区或走廊。'}<br>当前浓度 <b>${AHU.pv.ozonePpm.toFixed(2)} ppm</b>，消毒剩余 ${String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0')}:${String(AHU.ozone.remain % 60).padStart(2, '0')}。<br><br>必须等消毒结束，走完 30 min 排残，浓度降到 0.1 ppm 以下由系统自动放行。`, '知道了', null);
     return;
   }
   /* 排残未完成不允许切任何模式（E-105） */
-  if (AHU.mode === 'PURGE') {
+  if (AHU.mode === 'PURGE' && mode !== 'OFF') {
     modal('消毒进行中，不能切换模式', `消毒尚未结束后，必须先走完排残流程（消毒 60 min → 排残 30 min → 浓度达标）。<br>当前浓度 ${AHU.pv.ozonePpm.toFixed(2)} ppm，剩余 ${String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0')}:${String(AHU.ozone.remain % 60).padStart(2, '0')}。`, '知道了', null);
     return;
   }
@@ -334,25 +386,24 @@ function raiseP0(code, name, level) {
   raiseAlarm(code, name, level, { manual: true });
 }
 function blockStart(mode) {
-  if (DI('FD101')) {
+  /* wb r2 第5问：判据只留 startBlockReason() 一处，这里只负责按原因弹窗并转故障，
+     避免「提示说能启、点击被拒」两套判据各自漂移。 */
+  const why = startBlockReason();
+  if (!why) return false;
+  if (why.indexOf('消防') >= 0) {
     raiseP0('E-103', '消防联动 · 禁止启动', 1);
     AHU.mode = 'FAULT';
     modal('消防联动，禁止启动', 'FD-101 闭合（火警）。机组转故障：新风阀与回风阀关闭、排风阀全开。<br>消防信号消失后需手动复位。', '知道了', null);
-    render(); renderChrome(); return true;
-  }
-  const coilM = AI('coilTemp');
-  if (DI('FRZ101') === false || (coilM != null && coilM < 2)) {
+  } else if (why.indexOf('防冻') >= 0) {
     raiseP0('E-102', '防冻保护动作 · 禁止启动', 1);
+    const coilM = AI('coilTemp');
     const shown = coilM == null ? '--' : coilM.toFixed(1);
     modal('防冻保护动作，禁止启动', `盘管表面温度 <b>${shown} ℃</b>（或 FRZ-101 断开）。<br>此时启动会把 0 ℃ 以下新风送进盘管，直接冻裂。<br>已投循环泵 PMP-101、保持热水阀不关断。等盘管温度回到 2 ℃ 以上再启。`, '知道了', null);
-    render(); renderChrome(); return true;
-  }
-  if (DI('LS101') === false) {
+  } else {
     raiseP0('E-401', '检修门打开 · 禁止启动', 1);
     modal('检修门未关，禁止启动', 'LS-101 断开（检修门打开）。启动风机可能把人员衣物/工具吸入，或造成压差失控。<br>关门后报警自动清除。', '知道了', null);
-    render(); renderChrome(); return true;
   }
-  return false;
+  render(); renderChrome(); return true;
 }
 
 /* ---- 交互：季节工况 ---- */
@@ -481,9 +532,13 @@ function doEstop() {
 }
 function bindLongPress(el, ms) {
   let hold = null;
-  el.addEventListener('pointerdown', () => { hold = setTimeout(doEstop, ms); });
-  ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) =>
-    el.addEventListener(ev, () => clearTimeout(hold)));
+  /* wb r2 P0-3：手指在按键上轻微滑出边界会触发 pointerleave，长按就被取消。
+     用 setPointerCapture 把指针锁在这个元素上，删除 pointerleave 解除。 */
+  el.addEventListener('pointerdown', (e) => {
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+    clearTimeout(hold); hold = setTimeout(doEstop, ms);
+  });
+  ['pointerup', 'pointercancel'].forEach((ev) => el.addEventListener(ev, () => clearTimeout(hold)));
 }
 bindLongPress(document.getElementById('estop'), 1000);
 
@@ -493,6 +548,7 @@ renderChrome();
 setInterval(() => {
   tickAHU();
   evaluateAlarms();
+  assessComm();
   renderChrome();
   /* 手指按着时不重绘，避免点击/长按被换掉 */
   if (uiBusy()) return;
