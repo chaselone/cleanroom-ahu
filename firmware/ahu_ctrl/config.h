@@ -194,6 +194,17 @@ static const AoPoint AO_TABLE[AO_COUNT] = {
 #define OZ_CONFIRM_S       300    /* 实测连续 5 min 达标才放行（L-20）。
                                      界面演示层用 5 拍只为看得见效果，真机取 5 min。 */
 #define OZ_PURGE_TIMEOUT_S 7200   /* 排残 2 h 未达标转故障 */
+#define OZ_SAN_FAN_HZ      35.0f  /* 消毒循环风机频率。
+                                     臭氧必须由送风机送到房间、再经回风回到机组。
+                                     风机停着时臭氧只在发生器附近几十厘米内——分子扩散
+                                     1 h 走不到 30 cm，房间末端浓度为零，消毒等于没做。 */
+#define OZ_SAN_NEWFAN_PCT   0.0f  /* 消毒期间新风阀全关：不往室外排、也不稀释 */
+#define OZ_SAN_EXH_PCT      0.0f  /* 排风阀全关：同上 */
+#define OZ_SAN_RET_PCT    100.0f  /* 回风阀全开：形成 机组→房间→回风→机组 闭合回路 */
+#define OZ_SAN_SEAL_TIMEOUT_S 90  /* 关阀 + 起风机留 90 s（阀全行程 60 s，风机启动另需时间） */
+#define OZ_SAN_SEC         3600   /* 消毒计时 60 min。12 g/h 对 600 m³ 理论只到约 10 ppm
+                                     （到 20 ppm 需 25.7 g ≈ 2.1 h）。按 10 ppm×60 min 验收，
+                                     或换 ≥25 g/h 发生器、把本条改 7200。现场未定，暂按 60 min。 */
 #define VFD_FB_TIMEOUT_S    10    /* 启动 10 s 无运行反馈 → E-101 */
 #define VFD_FAULT_DEBOUNCE   3    /* 变频器故障 3 拍确认 */
 #define FREEZE_LIMIT_C     2.0f   /* 盘管 <2 ℃ 判防冻 */

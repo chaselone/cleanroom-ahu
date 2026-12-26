@@ -200,7 +200,8 @@ const V = {
     const D = 150, DB = 210;                  // 风管上下沿
 
     /* 空气离子：位置由墙钟时间推导，页面每秒重绘也不会跳帧
-       正常运行 = 顺风流动的青色离子；消毒 = 紫色臭氧分子原地扩散（风机停、无流动） */
+       正常运行 = 顺风流动的青色离子；消毒 = 紫色臭氧沿同一条风路循环流动
+       （风机 35 Hz 在转，臭氧才到得了房间；风机停着就只在发生器附近打转） */
     const nowSec = Date.now() / 1000;
     const flowMotes = () => {
       let g = '';
@@ -216,14 +217,16 @@ const V = {
     };
     const ozoneMotes = () => {
       let g = '';
+      /* 风管内：与正常送风同样的流动节奏，只是换成紫色 */
+      const lanes = [D + 16, D + 30, D + 44];
       for (let i = 0; i < 34; i++) {
-        const x = 90 + ((i * 137) % 860);
-        const y = D + 10 + ((i * 53) % ((DB - D) - 20));
-        const phase = ((nowSec % 3) + i * 0.11) % 3;
-        g += `<circle class="oz-mote" cx="${x}" cy="${y}" r="${2 + (i % 3) * 0.6}"
-          style="animation-delay:-${phase.toFixed(2)}s"/>`;
+        const lane = lanes[i % 3];
+        const phase = ((nowSec % 4) + i * 0.21) % 4;
+        const r = 1.8 + (i % 3) * 0.55;
+        g += `<circle class="oz-mote" cx="72" cy="${lane + ((i * 5) % 5) - 2}" r="${r}"
+          style="animation-delay:-${phase.toFixed(2)}s;animation-duration:${(3.8 + (i % 4) * 0.3).toFixed(2)}s"/>`;
       }
-      /* 洁净区内的臭氧分子：密度更高，表示浓度在升 */
+      /* 洁净区内的臭氧分子：房间里的扩散与涡流，密度随浓度升 */
       for (let i = 0; i < 14; i++) {
         const x = 786 + ((i * 41) % 152);
         const y = D - 18 + ((i * 29) % 96);
@@ -390,7 +393,7 @@ const V = {
         </svg>
       </div>
       <div class="note" style="padding:6px 8px 0">
-        青色离子 = 正常送风的空气流向；紫色分子 = 臭氧（风机停、无流动，分子原地扩散并向洁净区积聚）。
+        青色离子 = 正常送风的空气流向；紫色分子 = 臭氧（风机 35 Hz 循环，臭氧随气流送进房间再经回风回到机组）。
         阀门填充高度即开度，风机叶片转动即运行。
       </div>
     </div>
@@ -422,7 +425,7 @@ const V = {
       <div class="card">
         <div class="card-hd"><h2>消毒流程</h2><span class="sp">60 min + 排残 30 min</span></div>
         <div class="oz-steps">
-          <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>1 密闭</b><span>风机停 · 新风/回风/排风全关 · 门禁锁定</span></div>
+          <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>1 密闭</b><span>新风/排风关 · 回风全开 · 风机 35 Hz 内循环 · 门禁锁定</span></div>
           <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>2 发生</b><span>KM-102 投运，浓度升至 ≥20 ppm，维持 60 min</span></div>
           <div class="oz-step ${AHU.mode === 'PURGE' ? 'on' : ''}"><b>3 排残</b><span>新风 100 % + 排风全开 + 风机 50 Hz，30 min</span></div>
           <div class="oz-step"><b>4 放行</b><span>浓度 &lt;0.1 ppm 持续 5 min 才解除门禁<span style="color:#fbbf24">（演示层为瞬时判据，固件补计时）</span></span></div>
@@ -1027,7 +1030,7 @@ const V = {
         <tr><td>准入条件</td><td class="num">浓度 &lt; 0.1 ppm</td><td>未达标禁止解除门禁</td></tr>
       </table>
       <div class="note">
-        臭氧有毒且腐蚀橡胶与铜件：消毒期间新风/回风阀全关、风机停、严禁入内；
+        臭氧有毒且腐蚀橡胶与铜件：消毒期间新风与排风阀全关、回风全开、风机 35 Hz 循环、门禁锁定，严禁入内；
         结束后必须排残并等浓度降下来才能开锁。程序里这道联锁不允许用「强制」绕过。
       </div>
     </div>

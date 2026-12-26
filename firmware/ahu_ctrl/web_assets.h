@@ -71,7 +71,7 @@ static const char HMI_INDEX_HTML[] PROGMEM = R"ahuhmi(<!DOCTYPE html>
 )ahuhmi";
 static const uint32_t HMI_INDEX_HTML_LEN = sizeof(HMI_INDEX_HTML) - 1;
 
-/* css/style.css · 24333 B */
+/* css/style.css · 24449 B */
 static const char HMI_STYLE_CSS[] PROGMEM = R"ahuhmi(/* 洁净机组 HMI · 深色工业风
    配色：背景近黑，主色青，状态色 绿/黄/红
    面向现场触摸屏：点击区 ≥ 44px，字号不小于 13px */
@@ -177,7 +177,7 @@ a{color:inherit;text-decoration:none}
 .oz-strip .more{margin-left:auto;color:var(--dim)}
 
 /* 弹窗内的勾选与错误提示 */
-/* 空气离子：正常流动（青） / 臭氧扩散（紫） */
+/* 空气离子：正常流动（青） / 臭氧循环（紫，同样是流动的——风机在转才叫消毒） */
 .mote{fill:#22d3ee;opacity:0;animation-name:mote-flow;animation-timing-function:linear;animation-iteration-count:infinite}
 @keyframes mote-flow{
   0%{transform:translateX(0);opacity:0}
@@ -185,11 +185,11 @@ a{color:inherit;text-decoration:none}
   85%{opacity:.85}
   100%{transform:translateX(880px);opacity:0}
 }
-.oz-mote{fill:#a78bfa;opacity:.55;animation:oz-drift 3s ease-in-out infinite}
-.oz-mote.in-room{fill:#c4b5fd;r:2.4}
+.oz-mote{fill:#a78bfa;opacity:0;animation-name:mote-flow;animation-timing-function:linear;animation-iteration-count:infinite}
+.oz-mote.in-room{fill:#c4b5fd;animation-name:oz-drift}
 @keyframes oz-drift{
-  0%,100%{transform:translate(0,0) scale(1);opacity:.35}
-  50%{transform:translate(8px,-6px) scale(1.25);opacity:.85}
+  0%,100%{transform:translate(0,0) scale(1);opacity:.45}
+  50%{transform:translate(10px,-7px) scale(1.2);opacity:.9}
 }
 .fan-blades.spin{animation:fan-spin 1.4s linear infinite;transform-origin:560px 180px;transform-box:view-box}
 @keyframes fan-spin{to{transform:rotate(360deg)}}
@@ -522,7 +522,7 @@ a.jump:active{background:rgba(34,211,238,.15)}
 )ahuhmi";
 static const uint32_t HMI_STYLE_CSS_LEN = sizeof(HMI_STYLE_CSS) - 1;
 
-/* js/data.js · 35400 B */
+/* js/data.js · 35678 B */
 static const char HMI_DATA_JS[] PROGMEM = R"ahuhmi(/* 数据层：模拟点位 + 采集趋势
    真实固件里这一层换成 Modbus/ADC 读取，其余代码不用改。 */
 
@@ -756,8 +756,9 @@ function tickAHU() {
   const sanitize = AHU.mode === 'SANITIZE';
   const purgingNow = AHU.mode === 'PURGE';
 
-  /* --- 风机：恒定送风量，不再承担压差；排残必须 50 Hz 才有动力换气（L-18） --- */
-  const targetVfd = purgingNow ? 50.0 : standby ? sp.vfdStandby : running ? 43.0 : 0;
+  /* --- 风机：恒定送风量，不再承担压差；排残必须 50 Hz 才有动力换气（L-18）；
+         消毒保持 35 Hz 循环——臭氧靠风机送到房间再经回风回来，停了就只在发生器附近打转 --- */
+  const targetVfd = sanitize ? 35.0 : purgingNow ? 50.0 : standby ? sp.vfdStandby : running ? 43.0 : 0;
   /* 加/减速不对称：启停与密闭要求风机快速到位，否则密闭判据要等几分钟 */
   const k = targetVfd > out.vfd ? 0.14 : (targetVfd === 0 ? 0.28 : 0.16);
   out.vfd += (targetVfd - out.vfd) * k;
@@ -931,12 +932,13 @@ function tickAHU() {
   /* --- 臭氧消毒 60 min → 自动进排残 30 min → 浓度达标回值班 --- */
   const purging = purgingNow;
   if (sanitize) {
-    /* 第一步密闭：三阀逐步关到 0，风机降到停（L-16） */
+    /* 第一步密闭：新风/排风关、回风全开、风机 35 Hz 内循环（L-16）。
+       风机不能停——臭氧要靠它送到房间再经回风回来，停了房间拿不到臭氧。 */
     out.freshDamper = Math.max(0, out.freshDamper - 6);
-    out.returnDamper = Math.max(0, out.returnDamper - 6);
     out.exhaustDamper = Math.max(0, out.exhaustDamper - 6);
-    const sealed = out.freshDamper === 0 && out.returnDamper === 0 &&
-                   out.exhaustDamper === 0 && out.vfd < 1.0;
+    out.returnDamper = Math.min(100, out.returnDamper + 6);
+    const sealed = out.freshDamper === 0 && out.exhaustDamper === 0 &&
+                   out.returnDamper >= 90 && out.vfd >= 34.5;
     if (AHU.ozone.phase === 'closing') {
       AHU.ozone.on = false;              /* 阀门没关严之前绝不投臭氧 */
       AHU.ozone.remain = 60 * 60;
@@ -2242,7 +2244,7 @@ function hexA(c, a) {
 )ahuhmi";
 static const uint32_t HMI_COMP_JS_LEN = sizeof(HMI_COMP_JS) - 1;
 
-/* js/views.js · 66325 B */
+/* js/views.js · 66666 B */
 static const char HMI_VIEWS_JS[] PROGMEM = R"ahuhmi(function seasonName(k) {
   return { summer: '夏季', winter: '冬季', transition: '过渡季' }[k] || '未知';
 }
@@ -2445,7 +2447,8 @@ const V = {
     const D = 150, DB = 210;                  // 风管上下沿
 
     /* 空气离子：位置由墙钟时间推导，页面每秒重绘也不会跳帧
-       正常运行 = 顺风流动的青色离子；消毒 = 紫色臭氧分子原地扩散（风机停、无流动） */
+       正常运行 = 顺风流动的青色离子；消毒 = 紫色臭氧沿同一条风路循环流动
+       （风机 35 Hz 在转，臭氧才到得了房间；风机停着就只在发生器附近打转） */
     const nowSec = Date.now() / 1000;
     const flowMotes = () => {
       let g = '';
@@ -2461,14 +2464,16 @@ const V = {
     };
     const ozoneMotes = () => {
       let g = '';
+      /* 风管内：与正常送风同样的流动节奏，只是换成紫色 */
+      const lanes = [D + 16, D + 30, D + 44];
       for (let i = 0; i < 34; i++) {
-        const x = 90 + ((i * 137) % 860);
-        const y = D + 10 + ((i * 53) % ((DB - D) - 20));
-        const phase = ((nowSec % 3) + i * 0.11) % 3;
-        g += `<circle class="oz-mote" cx="${x}" cy="${y}" r="${2 + (i % 3) * 0.6}"
-          style="animation-delay:-${phase.toFixed(2)}s"/>`;
+        const lane = lanes[i % 3];
+        const phase = ((nowSec % 4) + i * 0.21) % 4;
+        const r = 1.8 + (i % 3) * 0.55;
+        g += `<circle class="oz-mote" cx="72" cy="${lane + ((i * 5) % 5) - 2}" r="${r}"
+          style="animation-delay:-${phase.toFixed(2)}s;animation-duration:${(3.8 + (i % 4) * 0.3).toFixed(2)}s"/>`;
       }
-      /* 洁净区内的臭氧分子：密度更高，表示浓度在升 */
+      /* 洁净区内的臭氧分子：房间里的扩散与涡流，密度随浓度升 */
       for (let i = 0; i < 14; i++) {
         const x = 786 + ((i * 41) % 152);
         const y = D - 18 + ((i * 29) % 96);
@@ -2635,7 +2640,7 @@ const V = {
         </svg>
       </div>
       <div class="note" style="padding:6px 8px 0">
-        青色离子 = 正常送风的空气流向；紫色分子 = 臭氧（风机停、无流动，分子原地扩散并向洁净区积聚）。
+        青色离子 = 正常送风的空气流向；紫色分子 = 臭氧（风机 35 Hz 循环，臭氧随气流送进房间再经回风回到机组）。
         阀门填充高度即开度，风机叶片转动即运行。
       </div>
     </div>
@@ -2667,7 +2672,7 @@ const V = {
       <div class="card">
         <div class="card-hd"><h2>消毒流程</h2><span class="sp">60 min + 排残 30 min</span></div>
         <div class="oz-steps">
-          <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>1 密闭</b><span>风机停 · 新风/回风/排风全关 · 门禁锁定</span></div>
+          <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>1 密闭</b><span>新风/排风关 · 回风全开 · 风机 35 Hz 内循环 · 门禁锁定</span></div>
           <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>2 发生</b><span>KM-102 投运，浓度升至 ≥20 ppm，维持 60 min</span></div>
           <div class="oz-step ${AHU.mode === 'PURGE' ? 'on' : ''}"><b>3 排残</b><span>新风 100 % + 排风全开 + 风机 50 Hz，30 min</span></div>
           <div class="oz-step"><b>4 放行</b><span>浓度 &lt;0.1 ppm 持续 5 min 才解除门禁<span style="color:#fbbf24">（演示层为瞬时判据，固件补计时）</span></span></div>
@@ -3272,7 +3277,7 @@ const V = {
         <tr><td>准入条件</td><td class="num">浓度 &lt; 0.1 ppm</td><td>未达标禁止解除门禁</td></tr>
       </table>
       <div class="note">
-        臭氧有毒且腐蚀橡胶与铜件：消毒期间新风/回风阀全关、风机停、严禁入内；
+        臭氧有毒且腐蚀橡胶与铜件：消毒期间新风与排风阀全关、回风全开、风机 35 Hz 循环、门禁锁定，严禁入内；
         结束后必须排残并等浓度降下来才能开锁。程序里这道联锁不允许用「强制」绕过。
       </div>
     </div>
@@ -3499,7 +3504,7 @@ if (!LIVE) {
 )ahuhmi";
 static const uint32_t HMI_NET_JS_LEN = sizeof(HMI_NET_JS) - 1;
 
-/* js/app.js · 32905 B */
+/* js/app.js · 33055 B */
 static const char HMI_APP_JS[] PROGMEM = R"ahuhmi(/* 应用层：路由、刷新、交互 */
 
 const ROUTES = {
@@ -3882,9 +3887,9 @@ function setMode(mode) {
     return;
   }
   if (mode === 'SANITIZE') {
-    modal('确认进入臭氧消毒？', '进入后：风机停、新风阀与回风阀全关、臭氧发生器启动，浓度将升至 20 ppm 以上。<b style="color:#f87171">臭氧有毒，消毒期间任何人不得进入洁净区。</b>结束后自动进入排残 30 分钟，浓度降至 0.1 ppm 以下才能解除门禁。', '确认消毒', () => {
+    modal('确认进入臭氧消毒？', '进入后：新风阀与排风阀关、回风阀全开、风机 35 Hz 内循环、臭氧发生器启动，浓度逐步升高。<br>风机必须转——臭氧要靠它送到房间再经回风回来；停风只会在机组里积浓，房间拿不到臭氧。<b style="color:#f87171">臭氧有毒，消毒期间任何人不得进入洁净区。</b>结束后自动进入排残 30 分钟，浓度降至 0.1 ppm 以下才能解除门禁。', '确认消毒', () => {
       AHU.mode = 'SANITIZE';
-      AHU.ozone.phase = 'closing';   /* 先关阀密闭，全关且风机停稳才投臭氧（L-16） */
+      AHU.ozone.phase = 'closing';   /* 先关阀密闭，阀到位且风机转稳才投臭氧（L-16） */
       AHU.alarms.unshift({ code: 'E-000', name: '进入消毒模式', level: 3, time: new Date().toTimeString().slice(0, 8), acked: false, active: false });
       render(); renderChrome();
     }, { check: '我已确认洁净区无人、门禁已锁定' });
@@ -4100,4 +4105,4 @@ setInterval(() => {
 )ahuhmi";
 static const uint32_t HMI_APP_JS_LEN = sizeof(HMI_APP_JS) - 1;
 
-/* 合计 234139 B */
+/* 合计 235024 B */

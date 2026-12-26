@@ -345,14 +345,21 @@ static void stepStop() {
 static void stepSanitize() {
   phaseT++;
   if (phase == PH_SAN_CLOSE) {
-    DO(DO_KM102, false);            /* 阀没关严之前绝不投臭氧（L-16） */
+    DO(DO_KM102, false);            /* 阀没关严、风机没转起来之前绝不投臭氧（L-16） */
     DO(DO_KM103, false); DO(DO_KM104, false); DO(DO_KM105, false);  /* 密闭期间不许加热 */
-    cmdFan(0); DO(DO_KM101, false);
-    AO(AO_FV101, 0); AO(AO_FV102, 0); AO(AO_FV103, 0);
+    /* 密闭 = 新风/排风关 + 回风全开 + 送风机低速运行。
+       风机不能停：臭氧必须靠风机送到房间再经回风回来，停了就只在发生器附近打转。 */
+    AO(AO_FV101, OZ_SAN_NEWFAN_PCT);
+    AO(AO_FV103, OZ_SAN_EXH_PCT);
+    AO(AO_FV102, OZ_SAN_RET_PCT);
+    cmdFan(OZ_SAN_FAN_HZ);
+    DO(DO_KM101, true);
     zeroModulating();
-    bool sealed = posOf(AO_FV101) == 0 && posOf(AO_FV102) == 0 && posOf(AO_FV103) == 0 && AOState(AO_VFD101) < 1.0f;
-    if (sealed) { phase = PH_SAN_GAS; phaseT = 0; sanRemain = 3600; clearAct(alarmIndexOf("E-110")); }
-    else if (phaseT > 60) {
+    bool sealed = posOf(AO_FV101) == 0 && posOf(AO_FV103) == 0 && posOf(AO_FV102) >= 90
+                  && AOState(AO_VFD101) >= OZ_SAN_FAN_HZ - 0.5f
+                  && DI(DI_VFD_FB);      /* 风机真转起来（硬反馈），不是只给了频率 */
+    if (sealed) { phase = PH_SAN_GAS; phaseT = 0; sanRemain = OZ_SAN_SEC; clearAct(alarmIndexOf("E-110")); }
+    else if (phaseT > OZ_SAN_SEAL_TIMEOUT_S) {
       raise(alarmIndexOf("E-110"));
       enter(ST_FAULT);
     }
@@ -360,6 +367,22 @@ static void stepSanitize() {
   }
 
   if (phase == PH_SAN_GAS) {
+    /* 每拍重申阀位与风机：stepSanitize 之外没人改，但停机段/联锁可能在前一拍动过 */
+    AO(AO_FV101, OZ_SAN_NEWFAN_PCT);
+    AO(AO_FV103, OZ_SAN_EXH_PCT);
+    AO(AO_FV102, OZ_SAN_RET_PCT);
+    cmdFan(OZ_SAN_FAN_HZ);
+    DO(DO_KM101, true);
+    DO(DO_KM103, false); DO(DO_KM104, false); DO(DO_KM105, false);
+
+    /* 风机停了还继续投臭氧 = 往不流动的风管里灌毒气，房间拿不到、机组里越积越浓 */
+    if (!DI(DI_VFD_FB)) {
+      DO(DO_KM102, false);
+      raise(alarmIndexOf("E-110"));
+      enter(ST_FAULT);
+      return;
+    }
+
     DO(DO_KM102, true);              /* 投臭氧 */
     if (sanRemain > 0) sanRemain--;
     else { DO(DO_KM102, false); enter(ST_PURGE); }

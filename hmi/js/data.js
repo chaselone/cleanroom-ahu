@@ -231,8 +231,9 @@ function tickAHU() {
   const sanitize = AHU.mode === 'SANITIZE';
   const purgingNow = AHU.mode === 'PURGE';
 
-  /* --- 风机：恒定送风量，不再承担压差；排残必须 50 Hz 才有动力换气（L-18） --- */
-  const targetVfd = purgingNow ? 50.0 : standby ? sp.vfdStandby : running ? 43.0 : 0;
+  /* --- 风机：恒定送风量，不再承担压差；排残必须 50 Hz 才有动力换气（L-18）；
+         消毒保持 35 Hz 循环——臭氧靠风机送到房间再经回风回来，停了就只在发生器附近打转 --- */
+  const targetVfd = sanitize ? 35.0 : purgingNow ? 50.0 : standby ? sp.vfdStandby : running ? 43.0 : 0;
   /* 加/减速不对称：启停与密闭要求风机快速到位，否则密闭判据要等几分钟 */
   const k = targetVfd > out.vfd ? 0.14 : (targetVfd === 0 ? 0.28 : 0.16);
   out.vfd += (targetVfd - out.vfd) * k;
@@ -406,12 +407,13 @@ function tickAHU() {
   /* --- 臭氧消毒 60 min → 自动进排残 30 min → 浓度达标回值班 --- */
   const purging = purgingNow;
   if (sanitize) {
-    /* 第一步密闭：三阀逐步关到 0，风机降到停（L-16） */
+    /* 第一步密闭：新风/排风关、回风全开、风机 35 Hz 内循环（L-16）。
+       风机不能停——臭氧要靠它送到房间再经回风回来，停了房间拿不到臭氧。 */
     out.freshDamper = Math.max(0, out.freshDamper - 6);
-    out.returnDamper = Math.max(0, out.returnDamper - 6);
     out.exhaustDamper = Math.max(0, out.exhaustDamper - 6);
-    const sealed = out.freshDamper === 0 && out.returnDamper === 0 &&
-                   out.exhaustDamper === 0 && out.vfd < 1.0;
+    out.returnDamper = Math.min(100, out.returnDamper + 6);
+    const sealed = out.freshDamper === 0 && out.exhaustDamper === 0 &&
+                   out.returnDamper >= 90 && out.vfd >= 34.5;
     if (AHU.ozone.phase === 'closing') {
       AHU.ozone.on = false;              /* 阀门没关严之前绝不投臭氧 */
       AHU.ozone.remain = 60 * 60;

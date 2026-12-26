@@ -103,7 +103,7 @@ a{color:inherit;text-decoration:none}
 .oz-strip .more{margin-left:auto;color:var(--dim)}
 
 /* 弹窗内的勾选与错误提示 */
-/* 空气离子：正常流动（青） / 臭氧扩散（紫） */
+/* 空气离子：正常流动（青） / 臭氧循环（紫，同样是流动的——风机在转才叫消毒） */
 .mote{fill:#22d3ee;opacity:0;animation-name:mote-flow;animation-timing-function:linear;animation-iteration-count:infinite}
 @keyframes mote-flow{
   0%{transform:translateX(0);opacity:0}
@@ -111,11 +111,11 @@ a{color:inherit;text-decoration:none}
   85%{opacity:.85}
   100%{transform:translateX(880px);opacity:0}
 }
-.oz-mote{fill:#a78bfa;opacity:.55;animation:oz-drift 3s ease-in-out infinite}
-.oz-mote.in-room{fill:#c4b5fd;r:2.4}
+.oz-mote{fill:#a78bfa;opacity:0;animation-name:mote-flow;animation-timing-function:linear;animation-iteration-count:infinite}
+.oz-mote.in-room{fill:#c4b5fd;animation-name:oz-drift}
 @keyframes oz-drift{
-  0%,100%{transform:translate(0,0) scale(1);opacity:.35}
-  50%{transform:translate(8px,-6px) scale(1.25);opacity:.85}
+  0%,100%{transform:translate(0,0) scale(1);opacity:.45}
+  50%{transform:translate(10px,-7px) scale(1.2);opacity:.9}
 }
 .fan-blades.spin{animation:fan-spin 1.4s linear infinite;transform-origin:560px 180px;transform-box:view-box}
 @keyframes fan-spin{to{transform:rotate(360deg)}}
