@@ -3,7 +3,16 @@
 洁净空调机组（AHU-01）的控制方案与 HMI 界面。目标是把一台服务 ISO 7 洁净区的机组做成可落地的控制器：
 点表、控制回路、联锁保护、报警、界面、固件。
 
-**当前阶段：界面 v0.15（第二轮 Claude 界面复核 17 条已裁决：P0×5/P1×10/P2×2，见 `docs/审查-界面-claude.md` 第二轮）。界面待用户最终确认。**
+**当前阶段：界面 v0.15 冻结（第二轮 Claude 复核 17 条已裁决，见 `docs/审查-界面-claude.md` 第二轮）；PLC 方案已否决，执行器定为单块 ESP32-S3；固件阶段 1（IO 层骨架）已落地，见 `firmware/`。**
+
+固件阶段 1 交付（本次）：
+
+- `firmware/README.md`：硬件清单、引脚全表（DI 9 / DO 8 / AI 8+备用 / AO 7 / RS485）、编译上传步骤、分阶段计划、安全声明。
+- `firmware/ahu_ctrl/config.h`：点位枚举与量程，与 `docs/点表.csv` 一一对应；阈值常量集中在此。
+- `firmware/ahu_ctrl/io.h` / `io.cpp`：ADS1115 三片 12 路 4-20mA 采集（165 Ω 采样电阻）、断线判据 <3.6 / >21 mA **返回 NAN 不猜值**、DI 30 ms 三拍去抖并按常闭点取反、DO 直驱 ULN2803、AO 走 MCP4728 `setChannelValue` 只写寄存器不写 EEPROM、阀门位置推定（仅显示用，**不进联锁**）。
+- `firmware/ahu_ctrl/ahu_ctrl.ino`：8 s 任务看门狗、1 s 节拍、串口状态行（安全四点永远打在行首）、`__has_include` 软链接 ctrl/net，未落地也能编译。
+- 关键硬件结论：ESP32-S3 **没有 DAC**，7 路 0-10V 必须外挂 MCP4728×2；ADC1 十通道接不下 13 路，4-20mA 走 ADS1115×3。
+- 仍待拍板：点表 43 点还是 50 点、L-38 是否补 4 个点位、源侧停机回执口径。
 
 v0.15 关键变化（第二轮 Claude 界面复核，见 `docs/审查-界面-claude.md` 第二轮）：
 
@@ -129,6 +138,12 @@ docs/
   裁判包-r1.md       wb 八条指控连代码原文，供无 shell 的 ds 逐条裁
   裁决-r1-ds.md      ds 的裁决：指控 1~5/7/8 成立、6 部分成立；硬接线边界与三条优先修项
   三方协作规则.md    盲审优先、证据标准、裁决轮转、P0/P1/P2、收敛条件、心跳协议
+firmware/            ESP32-S3 固件（Arduino IDE 工程，用户自行编译上传）
+  README.md          硬件清单、引脚表、编译步骤、分阶段计划、安全声明
+  ahu_ctrl/
+    ahu_ctrl.ino     主程序：WDT、1 s 节拍、串口状态行
+    config.h         点位枚举、引脚、量程、阈值（对应 docs/点表.csv）
+    io.h / io.cpp    AI 采集与断线、DI 去抖、DO/AO 输出、自检
 hmi/                 界面原型（多文件，原生 JS，无构建步骤）
   index.html         入口
   css/style.css      设计系统与布局
