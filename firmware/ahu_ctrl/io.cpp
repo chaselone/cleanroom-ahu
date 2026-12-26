@@ -1,5 +1,6 @@
 /* io.cpp —— ADS1115 采集 + DI 去抖 + DO/AO 输出 */
 #include "io.h"
+#include "sim.h"
 #include <Wire.h>
 #include <Adafruit_ADS1X15.h>
 #include <Adafruit_MCP4728.h>
@@ -17,6 +18,9 @@ static uint32_t diLastMs = 0;
 
 static float aiMa[AI_COUNT];
 static bool  aiBad[AI_COUNT];
+/* RS485 来的工程值（AI_TABLE 里 addr==0 的 5 路），由 mb485 轮询写入 */
+static float ai485[AI_COUNT];
+static bool  ai485Ok[AI_COUNT];
 static uint8_t aiCursor = 0;
 static uint32_t aiLastMs = 0;
 
@@ -85,7 +89,9 @@ void ioBegin() {
   dacCache[0][0]=dacCache[0][1]=dacCache[0][2]=dacCache[0][3]=0;
   dacCache[1][0]=dacCache[1][1]=dacCache[1][2]=dacCache[1][3]=0;
 
-  for (uint8_t i = 0; i < AI_COUNT; i++) { aiMa[i] = NAN; aiBad[i] = true; }
+  for (uint8_t i = 0; i < AI_COUNT; i++) { aiMa[i] = NAN; aiBad[i] = true; ai485[i] = NAN; ai485Ok[i] = false; }
+
+  simBegin();
 }
 
 /* ---------- DI 去抖 ---------- */
@@ -109,6 +115,10 @@ static void pollDi() {
 /* ---------- AI 轮转采样 ---------- */
 static void sampleOneAi() {
   const AiPoint& p = AI_TABLE[aiCursor];
+  if (p.addr == 0) {                     /* RS485 通道，不归 ADC 管 */
+    aiCursor = (aiCursor + 1) % AI_COUNT;
+    return;
+  }
   Adafruit_ADS1115* d = (p.addr == ADS_A) ? &adcA : (p.addr == ADS_B) ? &adcB : &adcC;
   uint8_t slot = (p.addr == ADS_A) ? 0 : (p.addr == ADS_B) ? 1 : 2;
 
@@ -181,6 +191,7 @@ static void updatePos() {
 }
 
 void ioPoll() {
+  simPoll();
   pollDi();
 
   uint32_t now = millis();
@@ -196,12 +207,20 @@ void ioPoll() {
 /* ---------- 业务层读接口 ---------- */
 bool DI(uint8_t idx) {
   if (idx >= DI_COUNT) return false;
+  bool sv;
+  if (simDiGet(idx, &sv)) return sv;          /* 强制优先，安全点已在 sim 内部排除 */
   bool closed = diStable[idx];
   return invertDi(idx) ? !closed : closed;
 }
 
 float AI(uint8_t idx) {
   if (idx >= AI_COUNT) return NAN;
+
+  float sv;
+  if (simAiGet(idx, &sv)) return sv;          /* 仿真值优先 */
+
+  if (AI_TABLE[idx].addr == 0) return ai485Ok[idx] ? ai485[idx] : NAN;   /* RS485 来源 */
+
   if (aiBad[idx]) return NAN;
   float ma = aiMa[idx];
   const AiPoint& p = AI_TABLE[idx];
@@ -210,12 +229,23 @@ float AI(uint8_t idx) {
   return p.engMin + k * (p.engMax - p.engMin);
 }
 
+/* RS485 采集回调：ok=false 时该路读 NAN，不保留旧值（通讯断了就是没数） */
+void ioSetAi485(uint8_t idx, float v, bool ok) {
+  if (idx >= AI_COUNT) return;
+  ai485[idx] = ok ? v : NAN;
+  ai485Ok[idx] = ok;
+}
+
 bool aiBroken(uint8_t idx) { return idx < AI_COUNT ? aiBad[idx] : true; }
 float aiMilliAmp(uint8_t idx) { return idx < AI_COUNT ? aiMa[idx] : NAN; }
 
 void DO(uint8_t idx, bool on) {
   if (idx >= DO_COUNT) return;
   doState[idx] = on;
+  if (simModeOn()) {           /* 仿真：只记账，不动继电器 */
+    simNoteDo(idx, on);
+    return;
+  }
   digitalWrite(DO_PIN[idx], on ? HIGH : LOW);
 }
 bool DOState(uint8_t idx) { return idx < DO_COUNT ? doState[idx] : false; }
@@ -226,6 +256,7 @@ void AO(uint8_t idx, float v) {
   float clamped = constrain(v, p.engMin, p.engMax);
   if (fabs(clamped - aoState[idx]) < 0.05f) return;
   aoState[idx] = clamped;
+  if (simModeOn()) { simNoteAo(idx, clamped); return; }   /* 仿真：不动 DAC */
   aoDirty[idx] = true;
 }
 float AOState(uint8_t idx) { return idx < AO_COUNT ? aoState[idx] : -1.0f; }
@@ -241,9 +272,14 @@ void ioSelfTest() {
     adcOk[0] ? "OK" : "缺失", adcOk[1] ? "OK" : "缺失", adcOk[2] ? "OK" : "缺失");
   Serial.printf("MCP4728: 0x60=%s 0x61=%s\n", dacOk[0] ? "OK" : "缺失", dacOk[1] ? "OK" : "缺失");
 
+  Serial.printf("模拟: 输出仿真=%s 输入强制=%s\n",
+    simModeOn() ? "开" : "关", simForceOn() ? "开" : "关");
+
   Serial.println(F("--- DI（闭合语义，已按常闭点取反） ---"));
+  /* 顺序必须与 DiIdx 枚举一致（不是点表顺序！点表顺序的映射在 mb.cpp 的 MB_DI_MAP） */
   const char* dn[DI_COUNT] = { "VFD-FB", "VFD-FAULT", "FRZ-101", "FS-101", "FS-201",
-                               "FD-101", "LS-101", "ES-101", "OZ-102" };
+                               "FD-101", "LS-101", "ES-101", "OZ-102",
+                               "CH1-RUN", "CH2-RUN", "CH3-RUN", "HP-MODE", "PS-101", "PMP-101" };
   for (uint8_t i = 0; i < DI_COUNT; i++) {
     Serial.printf("  %-10s %s\n", dn[i], DI(i) ? "动作/闭合" : "释放");
   }

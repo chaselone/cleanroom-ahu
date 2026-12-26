@@ -20,6 +20,7 @@
 
 #if __has_include("net.h")
   #include "net.h"
+  #include "mb.h"
   #define HAS_NET 1
 #else
   #define HAS_NET 0
@@ -81,11 +82,12 @@ void setup() {
   delay(1800);          /* 等一轮 AD 采样，让自检有数可看 */
   ioSelfTest();
 
+#if HAS_NET
+  mbBegin();          /* 先建寄存器表，再开网口，否则第一帧读到的全是 0 */
+  netBegin();
+#endif
 #if HAS_CTRL
   ctrlBegin();
-#endif
-#if HAS_NET
-  netBegin();
 #endif
 }
 
@@ -94,11 +96,12 @@ void loop() {
 
   uint32_t now = millis();
 
+#if HAS_NET
+  mbPoll();           /* 寄存器刷新 + 485 传感器轮询 */
+  netPoll();          /* HTTP + Modbus TCP */
+#endif
 #if HAS_CTRL
   ctrlPoll(now);
-#endif
-#if HAS_NET
-  netPoll(now);
 #endif
 
   esp_task_wdt_reset();

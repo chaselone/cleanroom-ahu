@@ -3,16 +3,17 @@
 洁净空调机组（AHU-01）的控制方案与 HMI 界面。目标是把一台服务 ISO 7 洁净区的机组做成可落地的控制器：
 点表、控制回路、联锁保护、报警、界面、固件。
 
-**当前阶段：界面 v0.15 冻结（第二轮 Claude 复核 17 条已裁决，见 `docs/审查-界面-claude.md` 第二轮）；PLC 方案已否决，执行器定为单块 ESP32-S3；固件阶段 1（IO 层骨架）已落地，见 `firmware/`。**
+**当前阶段：界面 v0.16（新增模拟测试页，可接真机）；点表定稿 50 点；固件阶段 1.5 已落地（50 点 + Modbus 从站 + 模拟测试层 + 内嵌 HMI）。**
 
-固件阶段 1 交付（本次）：
+本次交付（2026-12-27）：
 
-- `firmware/README.md`：硬件清单、引脚全表（DI 9 / DO 8 / AI 8+备用 / AO 7 / RS485）、编译上传步骤、分阶段计划、安全声明。
-- `firmware/ahu_ctrl/config.h`：点位枚举与量程，与 `docs/点表.csv` 一一对应；阈值常量集中在此。
-- `firmware/ahu_ctrl/io.h` / `io.cpp`：ADS1115 三片 12 路 4-20mA 采集（165 Ω 采样电阻）、断线判据 <3.6 / >21 mA **返回 NAN 不猜值**、DI 30 ms 三拍去抖并按常闭点取反、DO 直驱 ULN2803、AO 走 MCP4728 `setChannelValue` 只写寄存器不写 EEPROM、阀门位置推定（仅显示用，**不进联锁**）。
-- `firmware/ahu_ctrl/ahu_ctrl.ino`：8 s 任务看门狗、1 s 节拍、串口状态行（安全四点永远打在行首）、`__has_include` 软链接 ctrl/net，未落地也能编译。
-- 关键硬件结论：ESP32-S3 **没有 DAC**，7 路 0-10V 必须外挂 MCP4728×2；ADC1 十通道接不下 13 路，4-20mA 走 ADS1115×3。
-- 仍待拍板：点表 43 点还是 50 点、L-38 是否补 4 个点位、源侧停机回执口径。
+- **点表定稿 50 点**：37 原有 + L-38 的 4 个 DI（`CH-01~03-RUN`、`HP-01-MODE`）+ 9 个现场新增（`TT-201/202/203/204`、`SG-101`、`PS-101`、`PMP-101`、`KM-104/105`）。7 个显示/备份点全部保留。地址已重排，`docs/点表.csv` 是唯一权威。
+- **固件 Modbus 从站**（`firmware/ahu_ctrl/mb.cpp`）：TCP 502 + 可选 RTU，线圈/离散输入/输入寄存器/保持寄存器四种区按点表地址对齐；短接 90400 起的角色区做了 0-based 地址映射，不为四个寄存器把数组开到五万。
+- **485 主站轮询**：一条 485 不能有两个主站，所以默认以太网做从站、485 做主站查 9 个传感器；现场 BMS 只有 485 时把 `MB_RTU_SLAVE` 改 1。
+- **模拟测试层**（`sim.cpp`）：输出仿真（DO/AO 不驱硬件）与读数强制（AI/DI 可喂假值）两个独立开关；急停/消防/防冻/变频器故障四点**底层拒绝仿真**。
+- **界面模拟测试页**（`#/sim`）：两个开关、AI 18 点可改、DI 15 点可切、DO/AO 只读、摩尔信使连接参数与常用地址一页抄完。只在从固件页面 `http://192.168.4.1` 打开时才有数据。
+- **前端内嵌进固件**（`tools/embed_hmi.py` → `web_assets.h`）：用 C++ raw string 存原文，一次上传即可，不必装 LittleFS 上传插件；改了 `hmi/` 必须重跑脚本。
+- 固件零第三方库依赖：`Wire` / `WiFi` / `WebServer` 都是 esp32 core 自带。
 
 v0.15 关键变化（第二轮 Claude 界面复核，见 `docs/审查-界面-claude.md` 第二轮）：
 
@@ -138,12 +139,18 @@ docs/
   裁判包-r1.md       wb 八条指控连代码原文，供无 shell 的 ds 逐条裁
   裁决-r1-ds.md      ds 的裁决：指控 1~5/7/8 成立、6 部分成立；硬接线边界与三条优先修项
   三方协作规则.md    盲审优先、证据标准、裁决轮转、P0/P1/P2、收敛条件、心跳协议
+tools/
+  embed_hmi.py       把 hmi/ 打成固件里的 web_assets.h（每次改前端必跑）
 firmware/            ESP32-S3 固件（Arduino IDE 工程，用户自行编译上传）
-  README.md          硬件清单、引脚表、编译步骤、分阶段计划、安全声明
+  README.md          硬件清单、50 点引脚表、Modbus 地址、联调步骤、安全声明
   ahu_ctrl/
     ahu_ctrl.ino     主程序：WDT、1 s 节拍、串口状态行
-    config.h         点位枚举、引脚、量程、阈值（对应 docs/点表.csv）
-    io.h / io.cpp    AI 采集与断线、DI 去抖、DO/AO 输出、自检
+    config.h         50 点枚举、引脚、量程、阈值、模拟区地址
+    io.h / io.cpp    AI 采集（ADC + 485 双源）与断线、DI 去抖、DO/AO、自检
+    sim.h / sim.cpp  模拟测试层：输出仿真、读数强制、安全点免疫
+    mb.h / mb.cpp    Modbus 从站 + 485 传感器主站轮询
+    net.h / net.cpp  WiFi AP/STA、HTTP（内嵌 HMI）、Modbus TCP
+    web_assets.h     自动生成：hmi/ 前端 raw string 内嵌
 hmi/                 界面原型（多文件，原生 JS，无构建步骤）
   index.html         入口
   css/style.css      设计系统与布局

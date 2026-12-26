@@ -19,10 +19,25 @@
 #define DAC_A          0x60
 #define DAC_B          0x61
 
-/* ---------- RS485 ---------- */
+/* ---------- RS485：本地传感器 + 给 BMS 的从站 ---------- */
+#define MB_SLAVE_ID    1        /* 本机作为 Modbus 从站的地址 */
+#define MB_BAUD        9600
+#define MB_TCP_PORT    502
+
+/* 从站挂在 485 上的传感器（本机是主站） */
+#define SENSOR_HT101   11
+#define SENSOR_HT102   12
+#define SENSOR_ST103   13
+#define SENSOR_HT103   14
+#define SENSOR_OZ101   21
+#define SENSOR_TT201   31       /* 1# 冷机 */
+#define SENSOR_TT202   32       /* 2# 冷机 */
+#define SENSOR_TT203   33       /* 市政热水 */
+#define SENSOR_TT204   34       /* 热水回水 */
+
 #define PIN_485_TX     43
 #define PIN_485_RX     44
-#define PIN_485_DE     2
+#define PIN_485_DE     14
 
 /* ---------- DI：闭合 = LOW（光耦导通） ---------- */
 enum DiIdx {
@@ -35,10 +50,19 @@ enum DiIdx {
   DI_LS101,          /* DI-06 LS-101 检修门（断开=开门） */
   DI_ES101,          /* DI-07 ES-101 现场急停（断开=急停） */
   DI_OZ102,          /* DI-08 OZ-102 臭氧浓度开关（闭合=>0.1ppm） */
-  DI_COUNT
+  DI_CH01_RUN,       /* DI-10 1# 冷机运行 */
+  DI_CH02_RUN,       /* DI-11 2# 冷机运行 */
+  DI_CH03_RUN,       /* DI-12 3# 冷机运行 */
+  DI_HP01_MODE,      /* DI-13 热泵模式（闭合=制热） */
+  DI_PS101,          /* DI-14 冷冻水泵运行 */
+  DI_PMP101,         /* DI-15 防冻联锁水泵反馈 */
+  DI_COUNT           /* = 15 */
 };
 
-static const uint8_t DI_PIN[DI_COUNT] = { 4, 5, 6, 7, 15, 16, 17, 18, 21 };
+static const uint8_t DI_PIN[DI_COUNT] = {
+  4, 5, 6, 7, 15, 16, 17, 18, 21,   /* DI-01..DI-09 */
+  1, 2, 3, 10, 11, 12                /* DI-10..DI-15 */
+};
 
 /* ---------- DO：HIGH = 继电器吸合 ---------- */
 enum DoIdx {
@@ -49,11 +73,13 @@ enum DoIdx {
   DO_HL102,          /* DO-05 值班指示灯 */
   DO_HA101,          /* DO-06 声光报警器 */
   DO_KM102,          /* DO-07 臭氧发生器 */
-  DO_KM103,          /* DO-08 再热 1 级使能 */
-  DO_COUNT
+  DO_KM103,          /* DO-08 再热 1 级 */
+  DO_KM104,          /* DO-09 再热 2 级 */
+  DO_KM105,          /* DO-10 再热 3 级 */
+  DO_COUNT           /* = 10 */
 };
 
-static const uint8_t DO_PIN[DO_COUNT] = { 38, 39, 40, 41, 42, 45, 46, 47 };
+static const uint8_t DO_PIN[DO_COUNT] = { 38, 39, 40, 41, 42, 45, 46, 47, 48, 13 };
 
 /* ---------- AI：4-20 mA 经 165Ω 采样电阻 ---------- */
 #define AI_SHUNT_OHM   165.0f
@@ -62,35 +88,61 @@ static const uint8_t DO_PIN[DO_COUNT] = { 38, 39, 40, 41, 42, 45, 46, 47 };
 #define AI_MA_BREAK_LO 3.6f    /* <3.6 mA 判断线 */
 #define AI_MA_BREAK_HI 21.0f   /* >21 mA 判超量程/短路 */
 
+/* 枚举顺序 = docs/点表.csv 的 AI-01..AI-18 顺序 = Modbus 输入寄存器 40001..40018 顺序，
+   三者必须一致，改动任何一处都要同步另外两处。 */
 enum AiIdx {
-  AI_ST101 = 0,      /* 新风温度   -20~60 ℃  */
-  AI_ST102,          /* 送风温度     0~50 ℃  */
-  AI_PDT101,         /* 房间压差   -20~+40 Pa */
-  AI_PT101,          /* 送风静压    0~1000 Pa */
-  AI_DPT101,         /* 初效压差     0~500 Pa  */
-  AI_DPT102,         /* 中效压差     0~600 Pa  */
-  AI_DPT103,         /* 高效压差     0~800 Pa  */
-  AI_SPT101,         /* 盘管后温度  -10~50 ℃  */
-  AI_COUNT
+  AI_ST101 = 0,      /* AI-01 新风温度     -20~60 ℃   4-20mA */
+  AI_HT101,          /* AI-02 新风湿度       0~100 %RH  485    */
+  AI_ST102,          /* AI-03 送风温度       0~50 ℃    4-20mA */
+  AI_HT102,          /* AI-04 回风湿度       0~100 %RH  485    */
+  AI_ST103,          /* AI-05 房间温度      10~35 ℃    485    */
+  AI_HT103,          /* AI-06 房间湿度       0~100 %RH  485    */
+  AI_PDT101,         /* AI-07 房间压差     -20~+40 Pa   4-20mA */
+  AI_PT101,          /* AI-08 送风静压       0~1000 Pa  4-20mA */
+  AI_DPT101,         /* AI-09 初效压差       0~500 Pa   4-20mA */
+  AI_DPT102,         /* AI-10 中效压差       0~600 Pa   4-20mA */
+  AI_DPT103,         /* AI-11 高效压差       0~800 Pa   4-20mA */
+  AI_SPT101,         /* AI-12 盘管后温度   -10~50 ℃    4-20mA */
+  AI_OZ101,          /* AI-13 臭氧浓度       0~50 ppm   485    */
+  AI_TT201,          /* AI-14 冷冻水供水    -5~20 ℃     485    */
+  AI_TT202,          /* AI-15 冷冻水回水    -5~25 ℃     485    */
+  AI_TT203,          /* AI-16 热水供水       0~90 ℃     485    */
+  AI_TT204,          /* AI-17 热水回水       0~90 ℃     485    */
+  AI_SG101,          /* AI-18 纯蒸汽压力     0~1.0 MPa  4-20mA */
+  AI_COUNT           /* = 18 */
 };
 
+enum AiSrc { SRC_ADC = 0, SRC_485 };
+
 struct AiPoint {
-  uint8_t addr;      /* ADS1115 地址 */
+  uint8_t addr;      /* ADS1115 地址；0 表示走 RS485 */
   uint8_t ch;        /* 0~3 */
-  float   engMin;    /* 4 mA 对应工程值 */
-  float   engMax;    /* 20 mA 对应工程值 */
+  float   engMin;    /* 4 mA 对应工程值（RS485 时是量程下限） */
+  float   engMax;    /* 20 mA 对应工程值（RS485 时是量程上限） */
   const char* tag;
 };
 
+/* 4-20mA 共 9 路，占满 3 片 ADS1115 的 9 个通道，余 3 路备用；
+   RS485 共 5 路（含 4 路冷热源温度），addr 填 0。 */
 static const AiPoint AI_TABLE[AI_COUNT] = {
-  { ADS_A, 0, -20.0f,  60.0f, "ST-101"  },
-  { ADS_A, 1,   0.0f,  50.0f, "ST-102"  },
-  { ADS_A, 2, -20.0f,  40.0f, "PDT-101" },
-  { ADS_A, 3,   0.0f, 1000.0f,"PT-101"  },
-  { ADS_B, 0,   0.0f, 500.0f, "DPT-101" },
-  { ADS_B, 1,   0.0f, 600.0f, "DPT-102" },
-  { ADS_B, 2,   0.0f, 800.0f, "DPT-103" },
-  { ADS_B, 3, -10.0f,  50.0f, "SPT-101" },
+  { ADS_A, 0, -20.0f,  60.0f,   "ST-101"  },   /* AI-01 4-20mA */
+  { 0,     0,   0.0f, 100.0f,   "HT-101"  },   /* AI-02 485 湿度 */
+  { ADS_A, 1,   0.0f,  50.0f,   "ST-102"  },   /* AI-03 4-20mA */
+  { 0,     0,   0.0f, 100.0f,   "HT-102"  },   /* AI-04 485 回风湿度 */
+  { 0,     0,  10.0f,  35.0f,   "ST-103"  },   /* AI-05 485 */
+  { 0,     0,   0.0f, 100.0f,   "HT-103"  },   /* AI-06 485 */
+  { ADS_A, 2, -20.0f,  40.0f,   "PDT-101" },   /* AI-07 4-20mA */
+  { ADS_A, 3,   0.0f, 1000.0f,  "PT-101"  },   /* AI-08 4-20mA */
+  { ADS_B, 0,   0.0f, 500.0f,   "DPT-101" },   /* AI-09 4-20mA */
+  { ADS_B, 1,   0.0f, 600.0f,   "DPT-102" },   /* AI-10 4-20mA */
+  { ADS_B, 2,   0.0f, 800.0f,   "DPT-103" },   /* AI-11 4-20mA */
+  { ADS_B, 3, -10.0f,  50.0f,   "SPT-101" },   /* AI-12 4-20mA */
+  { 0,     0,   0.0f,  50.0f,   "OZ-101"  },   /* AI-13 485 */
+  { 0,     0,  -5.0f,  20.0f,   "TT-201"  },   /* AI-14 485 */
+  { 0,     0,  -5.0f,  25.0f,   "TT-202"  },   /* AI-15 485 */
+  { 0,     0,   0.0f,  90.0f,   "TT-203"  },   /* AI-16 485 */
+  { 0,     0,   0.0f,  90.0f,   "TT-204"  },   /* AI-17 485 */
+  { ADS_C, 0,   0.0f,   1.0f,   "SG-101"  },   /* AI-18 4-20mA，MPa */
 };
 
 /* ---------- AO：MCP4728 ---------- */
@@ -128,6 +180,14 @@ static const AoPoint AO_TABLE[AO_COUNT] = {
 #define DI_DEBOUNCE_MS     10   /* DI 采样间隔 */
 #define DI_STABLE_CNT       3   /* 连续 3 次一致才算变化（30 ms） */
 #define AI_SAMPLE_MS      200   /* 单路 AD 采样间隔，轮转 8 路 ≈ 1.6 s 一轮 */
+
+/* ---------- 模拟测试（摩尔信使联调用） ---------- */
+#define SIM_MODE_ADDR      40320  /* 写 1：IO 不驱硬件，只记状态 */
+#define SIM_FORCE_ADDR     40321  /* 写 1：允许改写 AI/DI 读数 */
+#define SIM_CLEAR_ADDR     40322  /* 写 1：清空全部强制 */
+#define SIM_SRC_ADDR       40323  /* 只读：0=实采 1=仿真 */
+#define SIM_AI_BASE        40330  /* +0..17：AI 仿真值（工程值×10，有符号） */
+#define SIM_DI_BASE        40350  /* +0..14：DI 仿真值（0/1） */
 
 /* ---------- 运行阈值 ---------- */
 #define OZ_LIMIT_PPM       0.1f   /* 门禁解锁判据 */

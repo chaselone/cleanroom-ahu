@@ -41,6 +41,7 @@
     <a href="#/filters"  class="nav-item">过滤器</a>
     <a href="#/alarms"   class="nav-item">报警<span class="badge" id="nav-badge">0</span></a>
     <a href="#/settings" class="nav-item">参数设置</a>
+    <a href="#/sim"      class="nav-item">模拟测试</a>
   </nav>
 
   <main class="view" id="view"></main>
@@ -50,13 +51,14 @@
   <span class="ok" id="sb-ctrl"><i></i>本地控制</span>
   <span id="sb-bms">BMS 通讯：--</span>
   <span id="sb-scan">采样 1 s</span>
-  <span class="ver" id="sb-ver">v0.15 · 组态可选 · 界面待确认</span>
+  <span class="ver" id="sb-ver">v0.16 · 50 点 · 可接固件</span>
 </footer>
 
 <script>window.addEventListener("error",function(e){var d=document.getElementById("boot-err");if(!d){d=document.createElement("div");d.id="boot-err";d.style.cssText="position:fixed;left:0;right:0;bottom:0;z-index:9999;background:#7f1d1d;color:#fff;padding:10px 12px;font:13px/1.5 system-ui";document.body.appendChild(d);}d.textContent="脚本报错，界面未渲染："+e.message;},true);</script>
 <script src="js/data.js"></script>
 <script src="js/config.js"></script>
 <script src="js/components.js"></script>
+<script src="js/net.js"></script>
 <script src="js/views.js"></script>
 <script src="js/app.js"></script>
 </body>

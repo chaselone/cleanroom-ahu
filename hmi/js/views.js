@@ -803,6 +803,125 @@ const V = {
   },
 
   /* ---------- 7 参数设置 ---------- */
+  /* ===== 模拟测试（摩尔信使 / Modbus 联调） =====
+     这一页只在从固件页面打开（LIVE）时有用；在线演示页里给的是说明。 */
+  sim() {
+    const st = AHU.net || {};
+    const s = st.state || null;
+    const live = !!st.live;
+    const on = live && st.ok;
+    const simMode = s && s.sim ? s.sim.mode : 0;
+    const force = s && s.sim ? s.sim.force : 0;
+    const ai = (s && s.ai) || [];
+    const di = (s && s.di) || [];
+    const doArr = (s && s.do) || [];
+    const ao = (s && s.ao) || [];
+
+    const fmt = (v, unit) => (v === null || v === undefined ? '<span style="color:#fca5a5">断线</span>'
+      : `${v}${unit || ''}`);
+
+    const aiRows = NET_POINTS.filter((p) => p.k === 'ai').map((p) => `
+      <tr>
+        <td class="mono">${p.tag}</td>
+        <td>${p.name}</td>
+        <td class="num">${fmt(ai[p.i], p.unit)}</td>
+        <td class="num" style="color:var(--dim-2)">${p.addr}</td>
+        <td><input class="sim-in" type="number" step="0.1" data-force-ai="${p.i}"
+             value="${ai[p.i] == null ? '' : ai[p.i]}" ${on && force ? '' : 'disabled'}
+             placeholder="${p.lo}~${p.hi}"></td>
+      </tr>`).join('');
+
+    const diRows = NET_POINTS.filter((p) => p.k === 'di').map((p) => `
+      <tr>
+        <td class="mono">${p.tag}</td>
+        <td>${p.name}</td>
+        <td class="num">${di[p.i] ? '闭合' : '释放'}</td>
+        <td class="num" style="color:var(--dim-2)">${p.addr}</td>
+        <td>${p.immune
+          ? '<span style="color:#fbbf24;font-size:12px">安全点·不可强制</span>'
+          : `<button class="btn ghost sim-btn" data-force-di="${p.i}" data-v="${di[p.i] ? 0 : 1}"
+               ${on && force ? '' : 'disabled'}>${di[p.i] ? '置释放' : '置闭合'}</button>`}</td>
+      </tr>`).join('');
+
+    const outRows = NET_POINTS.filter((p) => p.k === 'do').map((p) => `
+      <tr>
+        <td class="mono">${p.tag}</td><td>${p.name}</td>
+        <td class="num">${doArr[p.i] ? '<span style="color:var(--ok)">吸合</span>' : '释放'}</td>
+        <td class="num" style="color:var(--dim-2)">${p.addr}</td>
+      </tr>`).join('')
+      + NET_POINTS.filter((p) => p.k === 'ao').map((p) => `
+      <tr>
+        <td class="mono">${p.tag}</td><td>${p.name}</td>
+        <td class="num">${ao[p.i] == null ? '--' : ao[p.i] + p.unit}</td>
+        <td class="num" style="color:var(--dim-2)">${p.addr}</td>
+      </tr>`).join('');
+
+    return `
+    <div class="card">
+      <div class="card-hd"><h2>模拟测试</h2>
+        <span class="sp">${live ? (on ? `固件在线 · ${st.latency || 0} ms` : '未连上固件') : '当前是演示页'}</span>
+      </div>
+      ${live ? '' : `<div class="note" style="color:#fbbf24">
+        这一页要连真机才有数据。用手机连机组热点 <b>AHU-01</b>（密码 cleanroom），
+        浏览器打开 <b>http://192.168.4.1</b> 即可。在线演示页不会连固件。</div>`}
+      <div class="btn-row">
+        <button class="btn ${simMode ? 'primary' : 'ghost'}" data-sim="mode" data-v="${simMode ? 0 : 1}" ${on ? '' : 'disabled'}>
+          输出仿真：${simMode ? '开（不动继电器）' : '关'}
+        </button>
+        <button class="btn ${force ? 'primary' : 'ghost'}" data-sim="force" data-v="${force ? 0 : 1}" ${on ? '' : 'disabled'}>
+          读数强制：${force ? '开（可喂假值）' : '关'}
+        </button>
+        <button class="btn ghost" data-sim="clear" data-v="1" ${on && force ? '' : 'disabled'}>清空全部强制</button>
+      </div>
+      <div class="note">
+        <b>输出仿真</b>开着时，所有 DO/AO 只记账、不驱动硬件——现场还没接线、或者接了线但不想让阀门真动，就开它。
+        <b>读数强制</b>开着才能改下面的 AI/DI 读数。急停、消防、防冻、变频器故障四个点<b>永不仿真</b>，联调时也必须看真值。
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>摩尔信使怎么连</h2><span class="sp">Modbus TCP</span></div>
+      <table>
+        <tr><th>项</th><th>值</th></tr>
+        <tr><td>地址</td><td class="mono">192.168.4.1</td></tr>
+        <tr><td>端口 / 单元号</td><td class="mono">502 / 1</td></tr>
+        <tr><td>开输出仿真</td><td class="mono">写 HR 40320 = 1</td></tr>
+        <tr><td>开读数强制</td><td class="mono">写 HR 40321 = 1</td></tr>
+        <tr><td>喂 AI 假值</td><td class="mono">写 HR 40330 ~ 40347（工程值×10，有符号）</td></tr>
+        <tr><td>喂 DI 假值</td><td class="mono">写 HR 40350 ~ 40364（0/1）</td></tr>
+        <tr><td>发启动 / 停机</td><td class="mono">写 HR 40306 = 1 / 2</td></tr>
+        <tr><td>读机组状态</td><td class="mono">读 HR 40301（1停机 2运行 3值班 4消毒 5排残 6故障）</td></tr>
+        <tr><td>读全部模拟量</td><td class="mono">读输入寄存器 40001 ~ 40018</td></tr>
+      </table>
+      <div class="note">调防冻：40321=1 → 写 40341（AI-12 盘管后温度）为 −50 → 应看到盘管低温报警并停机。
+      调消防：消防是安全点不能仿真，只能现场短接 DI-05 或由 BMS 侧发。</div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>模拟量 AI · 18 点</h2><span class="sp">${force ? '强制已开，可改' : '只读'}</span></div>
+      <table>
+        <tr><th>位号</th><th>名称</th><th>当前</th><th>地址</th><th>强制值</th></tr>
+        ${aiRows}
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>开关量输入 DI · 15 点</h2><span class="sp">${force ? '强制已开，可切' : '只读'}</span></div>
+      <table>
+        <tr><th>位号</th><th>名称</th><th>状态</th><th>地址</th><th></th></tr>
+        ${diRows}
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>输出 DO / AO · 17 点</h2><span class="sp">只读，强推请用摩尔信使写线圈与 HR</span></div>
+      <table>
+        <tr><th>位号</th><th>名称</th><th>状态</th><th>地址</th></tr>
+        ${outRows}
+      </table>
+    </div>`;
+  },
+
   settings() {
     const row = (label, key, val, unit, range, perm) => `
       <tr>

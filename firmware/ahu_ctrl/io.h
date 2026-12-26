@@ -28,6 +28,9 @@ float AOState(uint8_t idx);
 /* 自检：启动时打印 I2C 上找到的芯片、DI 实时状态、各路 AI 电流 */
 void ioSelfTest();
 
+/* RS485 采集写入（mb485 侧调用） */
+void ioSetAi485(uint8_t idx, float v, bool ok);
+
 /* 阀门关到位反馈（演示版由 AO 指令 + 延时推定；真机接 4 个限位开关后改为 DI）
    注意：这是「位置推定」，联锁判据不得使用它，只用于流程显示与顺控推进。 */
 uint8_t posOf(uint8_t aoIdx);

@@ -9,7 +9,8 @@ const ROUTES = {
   filters:  { title: '过滤器', render: () => V.filters() },
   alarms:   { title: '报警', render: () => V.alarms() },
   config:   { title: '机组组态', render: () => V.config() },
-  settings: { title: '参数设置', render: () => V.settings() }
+  settings: { title: '参数设置', render: () => V.settings() },
+  sim:      { title: '模拟测试', render: () => V.sim() }
 };
 
 let current = 'overview';
@@ -32,6 +33,7 @@ function render() {
   view.scrollTop = scrollTop;
   if (r.after) r.after();
   bindView();
+  if (current === 'sim') bindSim();
 }
 
 /* ---- 画布 ---- */
@@ -544,6 +546,30 @@ function doEstop() {
   AHU.out.coolValve = 0; AHU.out.heatValve = 0; AHU.out.humidValve = 0;
   render(); renderChrome();
 }
+/* 模拟测试页：开关、强制值、DI 强切 */
+function bindSim() {
+  document.querySelectorAll('[data-sim]').forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.sim;
+      netSim(k, b.dataset.v === '1');
+      setTimeout(render, 220);
+    };
+  });
+  document.querySelectorAll('[data-force-ai]').forEach((inp) => {
+    inp.onchange = () => {
+      const v = parseFloat(inp.value);
+      if (isNaN(v)) return;
+      netForceAi(+inp.dataset.forceAi, v);
+    };
+  });
+  document.querySelectorAll('[data-force-di]').forEach((b) => {
+    b.onclick = () => {
+      netForceDi(+b.dataset.forceDi, b.dataset.v === '1');
+      setTimeout(render, 200);
+    };
+  });
+}
+
 function bindLongPress(el, ms) {
   let hold = null;
   /* wb r2 P0-3：手指在按键上轻微滑出边界会触发 pointerleave，长按就被取消。
@@ -560,7 +586,8 @@ route();
 renderChrome();
 
 setInterval(() => {
-  tickAHU();
+  /* LIVE：拉固件真值，仿真停跑；演示：跑原有仿真 */
+  if (LIVE) { netTick(); } else { tickAHU(); }
   evaluateAlarms();
   assessComm();
   renderChrome();
