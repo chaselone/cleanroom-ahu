@@ -35,11 +35,12 @@ const V = {
 
     const modeNameCn = { RUN: '运行', STANDBY: '值班', OFF: '停止', SANITIZE: '消毒中', PURGE: '排残中', FAULT: '故障' }[AHU.mode];
     return `
+    ${this.processTop()}
     <div class="card master" id="jump-top">
       <div class="card-hd">
         <h2>主控</h2>
         <span class="sp">当前：<b style="color:var(--cyan)">${modeNameCn}</b>
-          <a href="#/overview" data-jump="#jump-flow" class="jump">流程图↓</a>
+          <a href="#/overview" data-jump="#jump-flow" class="jump">流程图↑</a>
           <a href="#/overview" data-jump="#jump-cfg" class="jump">组态↓</a></span>
       </div>
       <div class="master-row">
@@ -61,10 +62,8 @@ const V = {
       <div class="master-hint">急停需长按 1 秒（松手取消）；<b>消毒只能从「停止」进入</b>，运行中会要求先停机吹扫；排残未完成不能切模式</div>
     </div>
 
-    <div class="card">
-      <div class="card-hd" id="jump-flow"><h2>机组流程</h2><span class="sp">PID 风格 · 随工况变化 · <a href="#/overview" data-jump="#jump-top" class="jump">↑主控</a></span></div>
-      ${this.process()}
-    </div>
+    ${this.processRest()}
+
 
     <div class="grid g4 four-kpi">
       <div class="card">${C.kpi('送风温度', p.supplyTemp.toFixed(1), '℃', `设定 ${s.temp} ℃`, tempTone)}</div>
@@ -155,6 +154,10 @@ const V = {
   },
 
   /* ---------- 2 机组流程 ---------- */
+  /* 流程图与设备区分开取：主控页要「流程图 → 主控」紧挨，设备卡放主控之后 */
+  processTop() { return this.process().split('<!--SPLIT-->')[0]; },
+  processRest() { return this.process().split('<!--SPLIT-->')[1] || ''; },
+
   process() {
     const p = AHU.pv, o = AHU.out;
     const running = AHU.mode === 'RUN' || AHU.mode === 'STANDBY';
@@ -246,8 +249,8 @@ const V = {
 
     return `
     <div class="card" style="padding:10px">
-      <div class="card-hd" style="padding:0 6px 8px">
-        <h2>机组流程 AHU-01</h2>
+      <div class="card-hd" id="jump-flow" style="padding:0 6px 8px">
+        <h2>机组流程 AHU-01 <a href="#/overview" data-jump="#jump-top" class="jump">↑主控</a></h2>
         <span class="sp">${C.pill(seasonName(AHU.season), AHU.season === 'summer' ? 'warn' : 'info')} ${AHU.dehumid ? C.pill('除湿+再热', 'warn') + ' ' : ''}${AHU.ozone.on ? C.pill('臭氧中', 'bad') + ' ' : ''}${C.pill(modeName(AHU.mode), AHU.mode === 'RUN' ? 'ok' : AHU.mode === 'FAULT' ? 'bad' : AHU.mode === 'STANDBY' ? 'info' : '')}</span>
       </div>
       <div class="pid-wrap">
@@ -359,7 +362,8 @@ const V = {
       </div>
     </div>
 
-    <div class="grid g4">
+    <!--SPLIT-->
+    <div class="grid g4 four-kpi">
       <div class="card">${C.kpi('送风温度', p.supplyTemp.toFixed(1), '℃', 'TT-101 · 设定 ' + AHU.sp.temp)}</div>
       <div class="card">${C.kpi('送风湿度', p.supplyRH.toFixed(1), '%RH', 'HT-101 · 设定 ' + AHU.sp.rh)}</div>
       <div class="card">${C.kpi('盘管后温度', p.coilTemp.toFixed(1), '℃', 'SPT-101 · 防冻 ≤2 ℃ 动作')}</div>

@@ -374,6 +374,7 @@ tr:last-child td{border-bottom:none}
 
 /* ---------- 流程 + 组态 同页 ---------- */
 .flow-cfg{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px;align-items:start}
+.fc-left{display:flex;flex-direction:column;gap:12px;min-width:0}
 .fc-right{position:sticky;top:12px;max-height:calc(100vh - 120px);overflow:auto;padding-right:4px}
 .fc-tip{font-size:12px;color:#7d8b9c;margin-bottom:8px;line-height:1.6}
 .fc-right .card{margin-bottom:10px}
