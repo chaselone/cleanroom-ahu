@@ -57,7 +57,7 @@ const V = {
       <div class="grid g4" style="gap:10px">
         <div>
           <div style="font-size:12px;color:#7d8b9c">冷水机组 ×3（1 台热泵）</div>
-          <div class="num" style="font-size:15px">${AHU.source.chillerOn}/3 运行 · 热泵${AHU.source.hpMode === 'heat' ? '制热' : '制冷'}</div>
+          <div class="num" style="font-size:15px">${AHU.source.chillerOn}/3 运行 · 热泵${AHU.source.hpMode === 'heat' ? '制热' : AHU.source.hpMode === 'idle' ? '停' : '制冷'}</div>
           <div style="font-size:12px;color:#7d8b9c">冷冻水 7.0 / ${AHU.source.chwReturn.toFixed(1)} ℃ · ${AHU.source.flow ? '有水流动' : '无水流'}</div>
         </div>
         <div>
@@ -66,8 +66,8 @@ const V = {
           <div style="font-size:12px;color:#7d8b9c">TV-102 ${AHU.out.heatValve.toFixed(0)} %</div>
         </div>
         <div>
-          <div style="font-size:12px;color:#7d8b9c">纯蒸汽加湿</div>
-          <div class="num" style="font-size:15px">${AHU.source.steam.toFixed(2)} MPa</div>
+          <div style="font-size:12px;color:#7d8b9c">纯蒸汽发生器</div>
+          <div class="num" style="font-size:15px">${AHU.source.sgReady ? '就绪' : '未就绪'} · 阀 ${AHU.out.humidValve.toFixed(0)}%</div>
           <div style="font-size:12px;color:#7d8b9c">HV-101 ${AHU.out.humidValve.toFixed(0)} %</div>
         </div>
         <div>
@@ -782,6 +782,12 @@ const V = {
         <button class="btn ${AHU.seasonMode === 'summer' ? 'primary' : ''}" data-season="summer">强制夏季</button>
         <button class="btn ${AHU.seasonMode === 'winter' ? 'primary' : ''}" data-season="winter">强制冬季</button>
       </div>
+      <div class="note" style="margin:12px 0 6px">过渡季热泵模式（同一台热泵只能一种模式，当日锁定）</div>
+      <div class="btn-row">
+        <button class="btn ${(AHU.hpTransition || 'cool') === 'cool' ? 'primary' : ''}" data-hpmode="cool">热泵供冷</button>
+        <button class="btn ${(AHU.hpTransition || 'cool') === 'heat' ? 'primary' : ''}" data-hpmode="heat">热泵供热</button>
+      </div>
+      <div class="note">仅过渡季生效：夏季强制制冷、冬季由市政供热（热泵可停）。切模式需停机 ≥3 min 并确认断流（L-38）。</div>
       <table>
         <tr><th>工况</th><th>温度</th><th>湿度</th><th>新风</th></tr>
         <tr><td>夏季（日均 ≥20 ℃）</td><td>表冷降温 + 再热补温</td><td>回风含湿量控制，加湿禁用</td><td>按 CO₂/洁净度，取上限</td></tr>

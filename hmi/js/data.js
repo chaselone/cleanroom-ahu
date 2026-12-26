@@ -173,7 +173,13 @@ function tickAHU() {
   AHU.source.chillerOn = AHU.season === 'winter' ? 0
     : AHU.mode === 'OFF' || AHU.mode === 'FAULT' ? 0
     : AHU.season === 'summer' ? (out.coolValve > 30 ? 3 : out.coolValve > 5 ? 2 : 1) : 1;
-  AHU.source.hpMode = AHU.season === 'winter' ? 'heat' : 'cool';
+  /* 热泵：夏季制冷；冬季市政供热、热泵可停；过渡季可制热也可供冷，日内锁定（hpTransition 由工程师设定） */
+  AHU.source.hpMode = AHU.season === 'summer' ? 'cool'
+    : AHU.season === 'winter' ? (AHU.source.chillerOn > 0 ? 'heat' : 'idle')
+    : (AHU.hpTransition || 'cool');
+  /* 纯蒸汽：本机不控发生器本体，只看就绪接点；阀组开度决定实际加湿量 */
+  AHU.source.sgReady = AHU.season !== 'summer' && (AHU.mode === 'RUN' || AHU.mode === 'STANDBY');
+  AHU.source.steam = AHU.source.sgReady ? 0.32 + out.humidValve / 100 * 0.06 : 0;
   AHU.source.chwReturn = 7.2 + out.coolValve / 100 * 5.4 + (Math.random() - 0.5) * 0.15;
   AHU.source.hwReturn = 62.0 - out.heatValve / 100 * 11.2 + (Math.random() - 0.5) * 0.3;
   /* 水流由冷机运行与冷冻水泵推导，绝不由阀位反推 —— 否则表冷一开就"有水"，等于假联锁 */

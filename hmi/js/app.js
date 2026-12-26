@@ -145,6 +145,22 @@ function bindView() {
   const conf = document.querySelector('[data-season-confirm]');
   if (conf) conf.onclick = () => { AHU.season = AHU.seasonPending; AHU.seasonPending = null; AHU.seasonHold = 0; render(); renderChrome(); };
 
+  document.querySelectorAll('[data-hpmode]').forEach((b) => {
+    b.onclick = () => {
+      const next = b.dataset.hpmode;
+      if ((AHU.hpTransition || 'cool') === next) return;
+      if (AHU.mode !== 'OFF' && AHU.mode !== 'STANDBY') {
+        modal('热泵模式需停机切换', '热泵同一时刻只能一种模式，换向要等压缩机停机 ≥3 min 并确认旧侧水流已断（L-38）。<br>请先切到「停机」。', '知道了', null);
+        return;
+      }
+      AHU.hpTransition = next;
+      AHU.alarms.unshift({ code: 'E-108', name: `热泵模式改为${next === 'heat' ? '制热' : '制冷'} · 当日锁定`, level: 3,
+        time: new Date().toTimeString().slice(0, 8), acked: true, active: false });
+      render(); renderChrome();
+      modal('热泵模式已改', `过渡季热泵改为<b>${next === 'heat' ? '供热' : '供冷'}</b>，当日锁定，跨日或人工复位后才可再改。`, '知道了', null);
+    };
+  });
+
   document.querySelectorAll('[data-mode]').forEach((b) => {
     b.onclick = () => setMode(b.dataset.mode);
   });

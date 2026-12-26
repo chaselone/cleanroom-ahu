@@ -13,7 +13,7 @@ const CONFIG_SCHEMA = [
         wire: '阀门执行器就近取 24 V；温度传感器用三线制 Pt1000 进 AI；水流开关接 DI 公共端',
         interlock: { on: ['L-31 冷源不可用禁表冷', 'L-34 冷机全停禁除湿', 'L-37 冬季禁表冷'], off: [] },
         comm: '冷机群控通常在冷站，本机组只读冷冻水供回参数；如需知道冷机台数，走冷站 RS485 或干接点',
-        risk: '共用冷冻水回路时，其它机组停机可能导致本机组流量不足，必须有 PS-101 压差监测',
+        risk: '本机组冷冻水按不共用设计（现场已确认），不必按共用回路算流量余量；仍需 FS-101 与 TT-202 判冷源可用，冷机状态走通讯 + 1 个总故障干接点兜底',
         step: ['确认冷冻水供回管径与流量 ≥ 设计值', '装 FS-101 于回水管，流向箭头不得反', '整定 TV-101 行程 0~100 % 对应 0~10 V', '冷源投用后测供回水温差，应 4~5 ℃']
       },
       {
@@ -44,7 +44,7 @@ const CONFIG_SCHEMA = [
         pointList: ['TT-201/202 水温 AI×2', 'HP-01 运行/故障 DI×2', '四通阀模式反馈 DI', '模式切换 DO', '循环泵 DO'],
         signal: '热泵机组模式（制冷/制热）由 DO 给定 + DI 回读；水温 4~20 mA',
         wire: '四通阀不得由本机直接驱动，只给"模式请求"干接点给热泵控制器，由其内部切换并回读',
-        interlock: { on: ['L-35 热泵模式互斥', 'L-31 冷源不可用禁表冷', 'L-32 热源不足禁加热'], off: [] },
+        interlock: { on: ['L-35 热泵同机双模互斥', 'L-38 源侧模式互斥（当日锁定 + 3 min 保护）', 'L-31 冷源不可用禁表冷', 'L-32 热源不足禁加热'], off: [] },
         comm: '热泵机组多为自有控制器，建议 RS485 读模式、水温、故障；至少要有模式反馈干接点',
         risk: '同一时刻既制冷又制热会烧压缩机；切换必须 ≥3 min 保护，且必须先停压缩机再切四通阀',
         step: ['确认热泵是否支持外部模式给定（多数只支持线控器）', '模式切换延时 ≥3 min 写进程序', '冬夏切换前排空/切换水路', '记录切换次数，超限报警']
@@ -55,7 +55,7 @@ const CONFIG_SCHEMA = [
     key: 'heatSource', name: '热源', hint: '决定加热方式与热源联锁',
     options: [
       {
-        id: 'district_hw', label: '市政供热（热水）', default: true,
+        id: 'district_hw', label: '市政供热 60/50 ℃', default: true,
         points: { AI: 2, AO: 0, DI: 1, DO: 0 },
         pointList: ['TT-203 热水供水温度 AI', 'TT-204 热水回水温度 AI', '供热季允许信号 DI'],
         signal: 'TV-102 电动二通阀 0~10 V；供回水温度 4~20 mA',
@@ -105,8 +105,8 @@ const CONFIG_SCHEMA = [
     options: [
       {
         id: 'clean_steam', label: '纯蒸汽（洁净蒸汽）', default: true,
-        points: { AI: 1, AO: 1, DI: 0, DO: 0 },
-        pointList: ['PT-201 蒸汽压力 AI', 'HV-101 蒸汽阀 AO'],
+        points: { AI: 1, AO: 1, DI: 2, DO: 0 },
+        pointList: ['SG-101 发生器就绪 DI', 'SG-102 发生器故障 DI', 'PT-201 蒸汽压力 AI（显示用）', 'HV-101 蒸汽阀 AO'],
         signal: '蒸汽调节阀 0~10 V；蒸汽压力 4~20 mA',
         wire: '蒸汽管必须不锈钢、保温、加过滤器与疏水；喷管插入深度按风管尺寸定',
         interlock: { on: ['L-36 蒸汽压力不足禁加湿'], off: [] },
@@ -164,7 +164,7 @@ const CONFIG_SCHEMA = [
         step: ['核算配电', '分级延时 5 s', '与除湿工况联动', '计量电量']
       },
       {
-        id: 'hp_cond', label: '热泵冷凝热回收',
+        id: 'hp_cond', label: '热泵冷凝热回收（现场已否决）',
         points: { AI: 2, AO: 1, DI: 1, DO: 0 },
         pointList: ['TT-206 冷凝侧供水 AI', 'TT-207 再热后温度 AI', 'TV-104 三通阀 AO', '板换水流开关 DI'],
         signal: '三通阀 0~10 V 调节再热量；冷凝侧水温 4~20 mA',
@@ -814,6 +814,9 @@ function configConflicts(cfg) {
 
   if (oneOf('coldSource', ['central_chw', 'module_chiller']) && has('chillerComm', 'none') && has('dehum', 'coldcoil'))
     add('block', 'C-02 用冷水除湿，却读不到任何冷机状态', 'L-34 直接失效，冷站停机时除湿会长期空转，房间湿度一路爬；至少要干接点或水流+回水温度双判据。');
+
+  if (has('reheat', 'hp_cond'))
+    add('block', 'C-13 热泵冷凝热回收：现场已否决（2026-12-26）', '理由：冷凝热温度窗口与除湿季不匹配、板换+三通阀+二次泵投入不低、多一套水路维护麻烦。本机组只做电再热 3 级。');
 
   if (has('reheat', 'hp_cond') && has('coldSource') !== 'hp')
     add('block', 'C-03 冷凝热回收，但冷源不是热泵', '非热泵冷站没有 45~50 ℃ 冷凝水可用，再热功能悬空，且 R-18 切电再热没有备用 DO。');
