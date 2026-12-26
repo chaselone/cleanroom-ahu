@@ -58,6 +58,7 @@ const V = {
         <div>
           <div style="font-size:12px;color:#7d8b9c">冷水机组 ×3（1 台热泵）</div>
           <div class="num" style="font-size:15px">${AHU.source.chillerOn}/3 运行 · 热泵${AHU.source.hpMode === 'heat' ? '制热' : AHU.source.hpMode === 'idle' ? '停' : '制冷'}</div>
+          ${AHU.seasonSwitch && AHU.seasonSwitch.phase !== 'idle' ? `<div style="font-size:12px;color:#fbbf24">切季断流中 · ${({ close: '关阀', stopSrc: '请源侧停', flowOff: '确认断流', tempFall: '等水温回落', done: '复位' })[AHU.seasonSwitch.phase]} ${AHU.seasonSwitch.t}s</div>` : ''}
           <div style="font-size:12px;color:#7d8b9c">冷冻水 7.0 / ${AHU.source.chwReturn.toFixed(1)} ℃ · ${AHU.source.flow ? '有水流动' : '无水流'}</div>
         </div>
         <div>
@@ -73,7 +74,7 @@ const V = {
         <div>
           <div style="font-size:12px;color:#7d8b9c">再热（除湿时投用）</div>
           <div class="num" style="font-size:15px">${AHU.source.reheatKw.toFixed(1)} / 64.5 kW</div>
-          <div style="font-size:12px;color:#7d8b9c">${AHU.source.reheatFrom === 'hp' ? '热泵冷凝热优先' : AHU.source.reheatKw > 0 ? '电再热 3 级投切' : '未投用'}</div>
+          <div style="font-size:12px;color:#7d8b9c">${AHU.source.reheatKw > 0 ? '电再热 3 级投切' : '未投用'}</div>
         </div>
       </div>
     </div>
@@ -798,6 +799,23 @@ const V = {
         自动判定要求<b>连续 7 天日均</b>满足条件（演示里压缩成 8 s），且只给建议、不自动切换，
         防止天气反复导致工况来回跳。判定结果需工程师点确认才生效。
       </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>安全链注入（演示用）</h2><span class="sp">固件里没有这些开关</span></div>
+      <div class="note" style="margin-bottom:10px">
+        真实机组的这四路是<b>硬接线</b>，直进安全链，不经过通讯。这里给四个注入开关，用来验证
+        P0 联锁在演示层是否真的拦得住 —— 不是给你日常操作用的。
+      </div>
+      <div class="btn-row">
+        <button class="btn ${AHU.di.FRZ101 === false ? 'danger' : 'ghost'}" data-inject="FRZ101">${AHU.di.FRZ101 === false ? 'FRZ-101 已断开（防冻动作中）' : '注入 FRZ-101 断开'}</button>
+        <button class="btn ${AHU.di.LS101 === false ? 'danger' : 'ghost'}" data-inject="LS101">${AHU.di.LS101 === false ? 'LS-101 已断开（检修门开）' : '注入 LS-101 断开'}</button>
+        <button class="btn ${AHU.di.FD101 ? 'danger' : 'ghost'}" data-inject="FD101">${AHU.di.FD101 ? 'FD-101 已闭合（消防）' : '注入 FD-101 闭合'}</button>
+        <button class="btn ${AHU.di.VFD101_FAULT ? 'danger' : 'ghost'}" data-inject="VFD101_FAULT">${AHU.di.VFD101_FAULT ? 'VFD 故障已注入' : '注入 VFD-101 故障'}</button>
+        <button class="btn ${AHU.di.FS101 === false ? 'danger' : 'ghost'}" data-inject="FS101">${AHU.di.FS101 === false ? 'FS-201 已断（冷源失流）' : '注入 FS-201 断流'}</button>
+        <button class="btn ${AHU.di.SPT101_INJECT != null ? 'danger' : 'ghost'}" data-inject="SPT">${AHU.di.SPT101_INJECT != null ? 'SPT-101 已注入 1.5 ℃' : '注入 SPT-101 = 1.5 ℃'}</button>
+      </div>
+      <div class="note">防冻：投循环泵、热水阀不关断、关新风、风机 60 s 后停 → FAULT + E-102。检修门与消防：直接拦启动。FS-201 断：表冷阀立即归零、退除湿、报 E-106。</div>
     </div>
 
     <div class="card">

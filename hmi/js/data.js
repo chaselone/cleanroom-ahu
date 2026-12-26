@@ -24,6 +24,11 @@ const AHU = {
             steam: 0, flow: false, reheatKw: 0, reheatFrom: 'electric',
             chillerOn: 0, hpMode: 'cool' },
 
+  /* 演示用硬接线 DI 注入（默认正常态；真实固件改为 Modbus/ADC 读取） */
+  di: { FS101: true, FRZ101: true, LS101: true, FD101: false, VFD101_FAULT: false },
+  /* L-39 切季六态状态机：idle | close | stopSrc | flowOff | tempFall | done */
+  seasonSwitch: { phase: 'idle', t: 0, target: null },
+
   season: 'summer',                 // summer | winter | transition（控制用的实际工况）
   seasonMode: 'auto',               // auto | summer | winter（用户选择）
   seasonPending: null,              // 自动判定出的建议工况，等工程师确认
@@ -100,7 +105,11 @@ function tickAHU() {
   }
   const needDehum = AHU.dehumid;
 
-  if (running) {
+  if (AHU.seasonSwitch && AHU.seasonSwitch.phase !== 'idle') {
+    /* L-39 切季过程中控制器让位：先关两侧阀，不许 PID 把阀又开回去 */
+    out.coolValve = Math.max(0, out.coolValve - 12);
+    out.heatValve = Math.max(0, out.heatValve - 12);
+  } else if (running) {
     if (needDehum) {
       // 表冷压到露点以下除湿，同时用加热再热，把送风温度拉回设定
       out.coolValve = Math.min(100, out.coolValve + 1.0);
@@ -115,7 +124,21 @@ function tickAHU() {
     }
   } else {
     out.coolValve = Math.max(0, out.coolValve - 4);
-    out.heatValve = Math.max(0, out.heatValve - 4);
+    /* L-07 防冻例外：防冻动作期间不得关断热水阀，否则盘管冻裂 */
+    if (AHU.di.FRZ101 !== false && pv.coilTemp >= 2) out.heatValve = Math.max(0, out.heatValve - 4);
+  }
+
+  /* L-38(c) 风侧对打实证：除湿工况下双阀同开且送风温度斜率几乎不动（两路互相抵消） */
+  AHU.dtslope = AHU.dtslope == null ? 0 : AHU.dtslope * 0.9 + (pv.supplyTemp - (AHU.lastSupplyTemp == null ? pv.supplyTemp : AHU.lastSupplyTemp)) * 0.1;
+  AHU.lastSupplyTemp = pv.supplyTemp;
+  AHU.pvpvpv = out.coolValve > 20 && out.heatValve > 20;
+  AHU.pvpvpvT = AHU.pvpvpv ? (AHU.pvpvpvT || 0) + 1 : 0;
+  if (AHU.pvpvpvT >= 60 && Math.abs(AHU.dtslope) < 0.05) {
+    out.heatValve = 0; AHU.dehumid = false;
+    if (!AHU.alarms.some((a) => a.code === 'E-108' && a.active)) {
+      AHU.alarms.unshift({ code: 'E-108', name: '风侧冷热对打 · 已关热侧并退除湿', level: 2,
+        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+    }
   }
 
   const cooling = out.coolValve / 100 * 0.9;
@@ -141,7 +164,7 @@ function tickAHU() {
   pv.roomRH = +pv.roomRH.toFixed(1);
   pv.returnTemp = +(pv.roomTemp + 3.6).toFixed(2);
   pv.returnRH = +(pv.roomRH + 4.4).toFixed(1);
-  pv.coilTemp = +(pv.supplyTemp - 7.5).toFixed(1);
+  pv.coilTemp = AHU.di.SPT101_INJECT != null ? AHU.di.SPT101_INJECT : +(pv.supplyTemp - 7.5).toFixed(1);
 
   /* --- 压差：回风阀主控，排风阀辅控 --- */
   /* e > 0 表示压差偏低、需要升压：回风阀【关小】→ 回风减少 → 正压回升
@@ -177,17 +200,29 @@ function tickAHU() {
   AHU.source.hpMode = AHU.season === 'summer' ? 'cool'
     : AHU.season === 'winter' ? (AHU.source.chillerOn > 0 ? 'heat' : 'idle')
     : (AHU.hpTransition || 'cool');
+  /* L-38 补充硬约束：过渡季进入除湿时，热泵不得供热（否则 L-02 的 4 h 豁免会放行风侧冷热对打） */
+  if (AHU.season !== 'summer' && AHU.dehumid && (AHU.hpTransition || 'cool') === 'heat') {
+    AHU.hpTransition = 'cool';
+    if (!AHU.alarms.some((a) => a.code === 'E-108' && a.active)) {
+      AHU.alarms.unshift({ code: 'E-108', name: '除湿工况逼迫热泵转供冷 · 当日锁定', level: 2,
+        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+    }
+  }
+
   /* 纯蒸汽：本机不控发生器本体，只看就绪接点；阀组开度决定实际加湿量 */
   AHU.source.sgReady = AHU.season !== 'summer' && (AHU.mode === 'RUN' || AHU.mode === 'STANDBY');
   AHU.source.steam = AHU.source.sgReady ? 0.32 + out.humidValve / 100 * 0.06 : 0;
   AHU.source.chwReturn = 7.2 + out.coolValve / 100 * 5.4 + (Math.random() - 0.5) * 0.15;
   AHU.source.hwReturn = 62.0 - out.heatValve / 100 * 11.2 + (Math.random() - 0.5) * 0.3;
-  /* 水流由冷机运行与冷冻水泵推导，绝不由阀位反推 —— 否则表冷一开就"有水"，等于假联锁 */
-  AHU.source.flow = AHU.source.chillerOn > 0 &&
-    (AHU.mode === 'RUN' || AHU.mode === 'STANDBY' || AHU.mode === 'PURGE');
+  /* 水流只认 FS-201 冷冻水流开关硬接点。
+     v0.5 曾写"由冷机运行推导"，但冷机台数本身由阀位反推，等于 coolValve→chillerOn→flow 两跳自证。
+     现在 flow 与阀位、冷机台数全部解耦：断流就是开关断，不靠任何推导。 */
+  AHU.source.flow = AHU.di.FS101 === true;
 
-  /* --- L-31 冷源不可用禁表冷：立即关阀、退出除湿、报 E-106 --- */
-  if (!AHU.source.flow && (out.coolValve > 0 || AHU.dehumid)) {
+  /* --- L-31 冷源不可用禁表冷：FS-201 断，或回水温度 >13 ℃ 持续 60 s --- */
+  AHU.source.chwHighT = AHU.source.chwReturn > 13 ? (AHU.source.chwHighT || 0) + 1 : 0;
+  const chwFail = AHU.di.FS101 !== true || AHU.source.chwHighT >= 60;
+  if (chwFail && (out.coolValve > 0 || AHU.dehumid)) {
     out.coolValve = 0;
     AHU.dehumid = false;
     if (!AHU.alarms.some((a) => a.code === 'E-106' && a.active)) {
@@ -244,11 +279,46 @@ function tickAHU() {
     pv.ozonePpm = Math.max(0, pv.ozonePpm - 0.05);
   }
 
+  /* --- L-39 切季断流互锁：六态状态机，每态 120 s 超时回退 --- */
+  const SS = AHU.seasonSwitch;
+  if (SS && SS.phase !== 'idle') {
+    SS.t += 1;
+    const toAlarm = (code, name) => {
+      if (!AHU.alarms.some((a) => a.code === code && a.active)) {
+        AHU.alarms.unshift({ code, name, level: 2,
+          time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+      }
+    };
+    if (SS.phase === 'close') {
+      if (out.coolValve === 0 && out.heatValve === 0) { SS.phase = 'stopSrc'; SS.t = 0; }
+    } else if (SS.phase === 'stopSrc') {
+      if (SS.t === 4) AHU.di.FS101 = false;          /* 模拟源侧响应：4 s 后断流 */
+      if (AHU.di.FS101 === false) { SS.phase = 'flowOff'; SS.t = 0; }
+    } else if (SS.phase === 'flowOff') {
+      if (AHU.di.FS101 === false) { SS.phase = 'tempFall'; SS.t = 0; }
+    } else if (SS.phase === 'tempFall') {
+      if (AHU.source.chwReturn < 9.5 || SS.t >= 6) {
+        AHU.season = SS.target; AHU.seasonMode = SS.target === 'summer' ? 'summer' : SS.target === 'winter' ? 'winter' : 'auto';
+        AHU.seasonHold = 0; AHU.seasonPending = null;
+        SS.phase = 'done'; SS.t = 0;
+        toAlarm('E-510', `切季完成 · 已进${SS.target === 'winter' ? '冬季' : SS.target === 'summer' ? '夏季' : '过渡季'}`);
+      }
+    } else if (SS.phase === 'done') {
+      if (SS.t >= 3) { AHU.di.FS101 = true; SS.phase = 'idle'; SS.t = 0; SS.target = null; }
+    }
+    if (SS.t > 120 && SS.phase !== 'done') {
+      toAlarm('E-512', '切季断流超时 · 已回退，季节未切换');
+      AHU.di.FS101 = true; SS.phase = 'idle'; SS.t = 0; SS.target = null;
+    }
+  }
+
   /* --- 季节工况：室外温度决定；自动模式需连续确认才给建议，切换必须人工点头 --- */
   pv.outdoorTemp = +(pv.outdoorTemp + (Math.random() - 0.5) * 0.06).toFixed(1);
   const tOut = pv.outdoorTemp;
   const suggest = tOut >= 20 ? 'summer' : tOut <= 10 ? 'winter' : 'transition';
-  if (AHU.seasonMode !== 'auto') {
+  if (AHU.seasonSwitch && AHU.seasonSwitch.phase !== 'idle') {
+    /* 切季过程中由状态机掌管 season，自动判定暂停 */
+  } else if (AHU.seasonMode !== 'auto') {
     AHU.season = AHU.seasonMode;
     AHU.seasonPending = null;
     AHU.seasonHold = 0;
@@ -258,6 +328,35 @@ function tickAHU() {
   } else {
     AHU.seasonHold = 0;
     AHU.seasonPending = null;
+  }
+
+  /* --- L-07 防冻（演示层执行体）：SPT-101 <2 ℃ 或 FRZ-101 断 → 不停热水阀、投循环泵、关新风、60 s 后停风机 --- */
+  const freezeActive = AHU.di.FRZ101 === false || pv.coilTemp < 2;
+  AHU.out.freezePump = freezeActive ? 1 : 0;
+  if (freezeActive) {
+    if (AHU.mode !== 'OFF' || out.heatValve > 0) out.freshDamper = Math.max(0, out.freshDamper - 20);
+    AHU.freezeT = (AHU.freezeT || 0) + 1;
+    if (!AHU.alarms.some((a) => a.code === 'E-102')) {
+      AHU.alarms.unshift({ code: 'E-102', name: '防冻保护动作 · 热水阀保持、投循环泵', level: 1,
+        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+    }
+    if (AHU.freezeT >= 60 && AHU.mode !== 'OFF') AHU.mode = 'FAULT';
+  } else { AHU.freezeT = 0; }
+
+  /* --- L-23 消防：FD-101 闭合 → 停机、关新风/回风、开排风 --- */
+  if (AHU.di.FD101) {
+    AHU.mode = 'FAULT';
+    out.freshDamper = 0; out.returnDamper = 0; out.exhaustDamper = 100;
+    if (!AHU.alarms.some((a) => a.code === 'E-103')) {
+      AHU.alarms.unshift({ code: 'E-103', name: '消防联动 · 停机排烟', level: 1,
+        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+    }
+  }
+
+  /* --- L-09 风机故障（演示层只报警，停机留固件）：VFD-101-FAULT 闭合 --- */
+  if (AHU.di.VFD101_FAULT && !AHU.alarms.some((a) => a.code === 'E-101')) {
+    AHU.alarms.unshift({ code: 'E-101', name: '送风机故障（演示层仅报警）', level: 1,
+      time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
   }
 
   /* --- 负压倒灌：无条件立即报警，正负分开计数 --- */

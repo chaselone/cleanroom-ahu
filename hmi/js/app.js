@@ -143,7 +143,7 @@ function bindView() {
     b.onclick = () => setSeason(b.dataset.season);
   });
   const conf = document.querySelector('[data-season-confirm]');
-  if (conf) conf.onclick = () => { AHU.season = AHU.seasonPending; AHU.seasonPending = null; AHU.seasonHold = 0; render(); renderChrome(); };
+  if (conf) conf.onclick = () => { requestSeason(AHU.seasonPending); };
 
   document.querySelectorAll('[data-hpmode]').forEach((b) => {
     b.onclick = () => {
@@ -153,11 +153,37 @@ function bindView() {
         modal('热泵模式需停机切换', '热泵同一时刻只能一种模式，换向要等压缩机停机 ≥3 min 并确认旧侧水流已断（L-38）。<br>请先切到「停机」。', '知道了', null);
         return;
       }
+      const today = new Date().toISOString().slice(0, 10);
+      let lock = null;
+      try { lock = JSON.parse(localStorage.getItem('ahu.hpLock') || 'null'); } catch (e) {}
+      const now = Date.now();
+      if (lock && lock.date === today && lock.mode !== next) {
+        modal('当日已锁定，不能再改', `今天已经把热泵锁为<b>${lock.mode === 'heat' ? '供热' : '供冷'}</b>（${lock.at}）。<br>过渡季模式当日锁定是为了防止日内来回换向把压缩机拉伤。<br>跨日或工程师复位后才可再改。`, '知道了', null);
+        return;
+      }
+      if (now - (AHU.hpModeAt || 0) < 180000) {
+        const left = Math.ceil((180000 - (now - (AHU.hpModeAt || 0))) / 1000);
+        modal('热泵换向保护中', `距上次换向不足 3 min（还需 ${left} s）。<br>压缩机最小停机时间不够就换向，会把高低压拉到保护值。`, '知道了', null);
+        return;
+      }
+      AHU.hpModeAt = now;
+      try { localStorage.setItem('ahu.hpLock', JSON.stringify({ date: today, mode: next, at: new Date().toTimeString().slice(0, 5) })); } catch (e) {}
       AHU.hpTransition = next;
       AHU.alarms.unshift({ code: 'E-108', name: `热泵模式改为${next === 'heat' ? '制热' : '制冷'} · 当日锁定`, level: 3,
         time: new Date().toTimeString().slice(0, 8), acked: true, active: false });
       render(); renderChrome();
       modal('热泵模式已改', `过渡季热泵改为<b>${next === 'heat' ? '供热' : '供冷'}</b>，当日锁定，跨日或人工复位后才可再改。`, '知道了', null);
+    };
+  });
+
+  document.querySelectorAll('[data-inject]').forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.inject;
+      if (k === 'SPT') AHU.di.SPT101_INJECT = AHU.di.SPT101_INJECT != null ? null : 1.5;
+      else if (k === 'FRZ101') AHU.di.FRZ101 = AHU.di.FRZ101 === false;
+      else if (k === 'LS101') AHU.di.LS101 = AHU.di.LS101 === false;
+      else AHU.di[k] = !AHU.di[k];
+      render(); renderChrome();
     };
   });
 
@@ -199,11 +225,39 @@ function setMode(mode) {
     }, { check: '我已确认洁净区无人、门禁已锁定' });
     return;
   }
+  if ((mode === 'RUN' || mode === 'STANDBY') && blockStart(mode)) return;
   const label = { RUN: '运行', STANDBY: '值班', OFF: '停止' }[mode];
   modal(`切换到「${label}」？`, mode === 'RUN'
     ? '启动顺序：开新风阀 → 延时 10 s → 启风机 → 延时 15 s → 投入温湿度控制。防冻开关断开时禁止启动。'
     : mode === 'OFF' ? '停止顺序：关加湿与冷热阀 → 延时 30 s 吹扫 → 停风机 → 关新风阀。' : '值班模式维持 +5 Pa 正压，不控温湿度。',
     '确认切换', () => { AHU.mode = mode; render(); renderChrome(); });
+}
+
+/* ---- 启动前 P0 拦截（只拦启动，停止/消毒/排残永远放行）：消防 > 防冻 > 检修门 ---- */
+function raiseP0(code, name, level) {
+  if (!AHU.alarms.some((a) => a.code === code && a.active)) {
+    AHU.alarms.unshift({ code, name, level,
+      time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+  }
+}
+function blockStart(mode) {
+  if (AHU.di.FD101) {
+    raiseP0('E-103', '消防联动 · 禁止启动', 1);
+    AHU.mode = 'FAULT';
+    modal('消防联动，禁止启动', 'FD-101 闭合（火警）。机组转故障：新风阀与回风阀关闭、排风阀全开。<br>消防信号消失后需手动复位。', '知道了', null);
+    render(); renderChrome(); return true;
+  }
+  if (AHU.di.FRZ101 === false || AHU.pv.coilTemp < 2) {
+    raiseP0('E-102', '防冻保护动作 · 禁止启动', 1);
+    modal('防冻保护动作，禁止启动', `盘管表面温度 <b>${AHU.pv.coilTemp.toFixed(1)} ℃</b>（或 FRZ-101 断开）。<br>此时启动会把 0 ℃ 以下新风送进盘管，直接冻裂。<br>已投循环泵 PMP-101、保持热水阀不关断。等盘管温度回到 2 ℃ 以上再启。`, '知道了', null);
+    render(); renderChrome(); return true;
+  }
+  if (AHU.di.LS101 === false) {
+    raiseP0('E-401', '检修门打开 · 禁止启动', 1);
+    modal('检修门未关，禁止启动', 'LS-101 断开（检修门打开）。启动风机可能把人员衣物/工具吸入，或造成压差失控。<br>关门后报警自动清除。', '知道了', null);
+    render(); renderChrome(); return true;
+  }
+  return false;
 }
 
 /* ---- 交互：季节工况 ---- */
@@ -218,7 +272,17 @@ function setSeason(v) {
   modal(`强制切到${label}工况？`, v === 'summer'
     ? '夏季工况：表冷除湿 + 加热再热，加湿阀强制关闭，湿度按回风含湿量控制。'
     : '冬季工况：加热 + 干蒸汽加湿，表冷不参与除湿，室外低温时新风比按下限运行。',
-    '确认切换', () => { AHU.seasonMode = v; AHU.season = v; AHU.seasonPending = null; render(); renderChrome(); });
+    '确认切换', () => requestSeason(v));
+}
+
+/* 切季请求：进 L-39 六态状态机，不直接改 season */
+function requestSeason(target) {
+  if (AHU.seasonSwitch && AHU.seasonSwitch.phase !== 'idle') {
+    modal('正在切季', '上次切季还没走完断流流程，等它结束再切。', '知道了', null);
+    return;
+  }
+  AHU.seasonSwitch = { phase: 'close', t: 0, target };
+  render(); renderChrome();
 }
 
 /* ---- 交互：改参数（范围校验 + 角色校验 + 本机流水）---- */

@@ -8,18 +8,18 @@ const CONFIG_SCHEMA = [
       {
         id: 'central_chw', label: '集中冷冻水 7/12 ℃', default: true,
         points: { AI: 3, AO: 0, DI: 1, DO: 0 },
-        pointList: ['TT-201 冷冻水供水温度 AI', 'TT-202 冷冻水回水温度 AI', 'FS-101 水流开关 DI', 'PS-101 供回水压差 AI'],
+        pointList: ['TT-201 冷冻水供水温度 AI', 'TT-202 冷冻水回水温度 AI', 'FS-201 冷冻水流开关 DI（点表 DI-04 的 FS-101 是加湿器故障，已拆开）', 'PS-101 供回水压差 AI'],
         signal: '水侧：TV-101 电动二通阀 0~10 V 或 4~20 mA；水流开关干接点；供回水温度 Pt1000 或 4~20 mA',
         wire: '阀门执行器就近取 24 V；温度传感器用三线制 Pt1000 进 AI；水流开关接 DI 公共端',
         interlock: { on: ['L-31 冷源不可用禁表冷', 'L-34 冷机全停禁除湿', 'L-37 冬季禁表冷'], off: [] },
         comm: '冷机群控通常在冷站，本机组只读冷冻水供回参数；如需知道冷机台数，走冷站 RS485 或干接点',
-        risk: '本机组冷冻水按不共用设计（现场已确认），不必按共用回路算流量余量；仍需 FS-101 与 TT-202 判冷源可用，冷机状态走通讯 + 1 个总故障干接点兜底',
-        step: ['确认冷冻水供回管径与流量 ≥ 设计值', '装 FS-101 于回水管，流向箭头不得反', '整定 TV-101 行程 0~100 % 对应 0~10 V', '冷源投用后测供回水温差，应 4~5 ℃']
+        risk: '本机组冷冻水按不共用设计（现场已确认），不必按共用回路算流量余量；仍需 FS-201 与 TT-202 判冷源可用，冷机状态走通讯 + 1 个总故障干接点兜底',
+        step: ['确认冷冻水供回管径与流量 ≥ 设计值', '装 FS-201 于回水管，流向箭头不得反', '整定 TV-101 行程 0~100 % 对应 0~10 V', '冷源投用后测供回水温差，应 4~5 ℃']
       },
       {
         id: 'module_chiller', label: '风冷模块机（自带冷源）',
         points: { AI: 2, AO: 0, DI: 5, DO: 2 },
-        pointList: ['TT-201/202 供回水温度 AI×2', 'FS-101 水流开关 DI', 'CH-01~03 运行/故障 DI×4（干接点）', '冷冻水泵 DO×2（启停）'],
+        pointList: ['TT-201/202 供回水温度 AI×2', 'FS-201 冷冻水流开关 DI（点表 DI-04 的 FS-101 是加湿器故障，已拆开）', 'CH-01~03 运行/故障 DI×4（干接点）', '冷冻水泵 DO×2（启停）'],
         signal: '机组侧：模块机群控面板干接点输出（运行/故障/远程允许）；水泵接触器 DO',
         wire: '每台模块机取 2 个干接点（运行、故障）进 DI；水泵启停用 DO 驱动中间继电器，不得直驱接触器线圈',
         interlock: { on: ['L-31 冷源不可用禁表冷', 'L-34 冷机全停禁除湿', 'L-37 冬季禁表冷'], off: [] },
@@ -57,7 +57,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'district_hw', label: '市政供热 60/50 ℃', default: true,
         points: { AI: 2, AO: 0, DI: 1, DO: 0 },
-        pointList: ['TT-203 热水供水温度 AI', 'TT-204 热水回水温度 AI', '供热季允许信号 DI'],
+        pointList: ['TT-203 热水供水温度 AI', 'TT-204 热水回水温度 AI', 'HS-101 供热季允许干接点 DI'],
         signal: 'TV-102 电动二通阀 0~10 V；供回水温度 4~20 mA',
         wire: '热水阀口径按 60/50 ℃、流量校核；阀前装 Y 型过滤器与压力表',
         interlock: { on: ['L-32 热源不足禁加热', 'L-06 防冻（不停热水阀）'], off: [] },
@@ -90,7 +90,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'electric', label: '电加热（无热水）',
         points: { AI: 1, AO: 0, DI: 2, DO: 3 },
-        pointList: ['TT-203 送风加热后温度 AI', '超温保护 DI', '风机运行反馈 DI', 'KM-201~203 电加热 DO×3'],
+        pointList: ['TT-203 送风加热后温度 AI', 'TS-201 再热超温保护开关 DI', 'VFD-101-FB 风机运行反馈 DI', 'KM-201~203 电加热 DO×3'],
         signal: '分级接触器 DO（3 级 × 容量）；超温保护双金属开关 DI 硬串接触器回路',
         wire: '电加热必须与风机联锁（风机停则断加热），且超温开关直接串在接触器线圈回路，不经 PLC',
         interlock: { on: ['R-14 无风禁加热', 'R-15 超温断加热'], off: ['L-32 热源不足禁加热（无热源）'] },
@@ -155,7 +155,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'electric', label: '电再热 64.5 kW（3 级）', default: true,
         points: { AI: 1, AO: 0, DI: 1, DO: 3 },
-        pointList: ['TT-206 再热后温度 AI', '超温保护 DI', 'KM-103~105 DO×3'],
+        pointList: ['TT-206 再热后温度 AI', 'TS-201 再热超温保护开关 DI', 'KM-103~105 DO×3'],
         signal: '分级接触器 DO；超温开关硬串',
         wire: '同上电加热要求：无风禁加热、超温硬串、分级延时',
         interlock: { on: ['L-33 再热与除湿绑定', 'R-14 无风禁加热', 'R-15 超温断加热'], off: [] },
@@ -242,7 +242,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'fixed', label: '定频 43 Hz', default: true,
         points: { AI: 1, AO: 0, DI: 2, DO: 1 },
-        pointList: ['风机运行反馈 DI', '风机故障 DI', 'KM-101 启停 DO', '风机电流 AI'],
+        pointList: ['VFD-101-FB 风机运行反馈 DI', 'VFD-101-FAULT 风机故障 DI', 'KM-101 启停 DO', 'CT-101 风机电流 AI'],
         signal: '接触器 DO；运行反馈与故障干接点',
         wire: '接触器 + 热继电器；反馈取接触器辅助触点',
         interlock: { on: ['L-09 风机故障联锁', 'L-04 风机停禁加湿', 'L-14 定频与提频一致性'], off: ['X-02 变频压差调节'] },
@@ -253,7 +253,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'vfd_dp', label: '变频（压差控制）',
         points: { AI: 1, AO: 1, DI: 4, DO: 0 },
-        pointList: ['PDT-102 送风静压 AI', '风机电流 AI', '变频器运行/故障/远程 DI×3', '变频器给定 AO 或 RS485'],
+        pointList: ['PDT-102 送风静压 AI', 'CT-101 风机电流 AI', '变频器运行/故障/远程 DI×3', '变频器给定 AO 或 RS485'],
         signal: '给定 0~10 V 或 Modbus RTU（优先 RS485，可读电流与故障码）',
         wire: '变频器与电机间加屏蔽电缆，屏蔽层单端接地；DI 取变频器继电器输出',
         interlock: { on: ['X-02 变频压差调节', 'L-13 换气不足提频', 'L-09 风机故障'], off: ['L-14 定频约束'] },
@@ -264,7 +264,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'vfd_flow', label: '变频（定风量）',
         points: { AI: 2, AO: 1, DI: 3, DO: 0 },
-        pointList: ['风量计 AI', '风机电流 AI', '静压 AI', '变频器运行/故障/远程 DI×3', '给定 AO'],
+        pointList: ['风量计 AI', 'CT-101 风机电流 AI', '静压 AI', '变频器运行/故障/远程 DI×3', '给定 AO'],
         signal: '风量计 4~20 mA；变频给定 0~10 V 或 RS485',
         wire: '风量计装在直管段，前后直管 ≥5D / 3D',
         interlock: { on: ['X-02 定风量调节', 'L-13 换气不足提频'], off: ['L-14'] },
@@ -280,7 +280,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'modbus_rtu', label: 'Modbus RTU（RS485）', default: true,
         points: { AI: 0, AO: 0, DI: 1, DO: 0 },
-        pointList: ['CH-ALL-FAULT 冷机总故障干接点 DI（§14.4：安全联锁不得只靠通讯，必须留硬接点兜底）'],
+        pointList: ['CF-101 冷机总故障干接点 DI（§14.4：安全联锁不得只靠通讯，必须留硬接点兜底）'],
         signal: 'RS485 两线（A/B）+ 屏蔽地；9600 8N1，从站地址 1~3',
         wire: '手拉手拓扑，末端 120 Ω 终端电阻；屏蔽层单端接地；与动力线分开走线 ≥200 mm',
         interlock: { on: ['L-34 冷机全停禁除湿'], off: [] },
@@ -367,7 +367,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'drycontact', label: '干接点（锁门 + 状态回读）', default: true,
         points: { AI: 0, AO: 0, DI: 1, DO: 1 },
-        pointList: ['门禁锁定状态 DI', '锁门指令 DO'],
+        pointList: ['ACS-101-LK 门禁锁定状态 DI', 'ACS-101-CMD 锁门指令 DO'],
         signal: '无源干接点，双向',
         wire: '与门禁控制器对接，注意共地与隔离；锁门指令应失败可检测',
         interlock: { on: ['L-16 消毒密闭（门禁锁定）'], off: [] },
@@ -394,7 +394,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'analog', label: '模拟量（可看趋势）', default: true,
         points: { AI: 3, AO: 0, DI: 0, DO: 0 },
-        pointList: ['初效/中效/高效 压差 AI×3'],
+        pointList: ['DPT-101/102/103 初效/中效/高效 压差 AI×3'],
         signal: '4~20 mA 或 0~10 V 差压变送器',
         wire: '取压口在滤器前后，导压管不得积水；高效用大量程微压差',
         interlock: { on: ['过滤器堵塞报警（初/中/高效按 §6 编码，不得与送风湿度 E-303 混用）'], off: [] },
@@ -421,7 +421,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'yes', label: '有（发生器 + 双测点）', default: true,
         points: { AI: 1, AO: 0, DI: 2, DO: 1 },
-        pointList: ['OZ-101 浓度 AI', 'OZ-102 冗余开关 DI', 'DO-07 发生器启停', 'OZ-103 发生器故障 DI'],
+        pointList: ['OZ-101 浓度 AI', 'OZ-102 冗余开关 DI', 'KM-102 发生器启停', 'OZ-103 发生器故障 DI'],
         signal: '浓度 4~20 mA；发生器启停 DO；故障干接点',
         wire: '臭氧管必须耐臭氧材料（PTFE/316L），电气与风管分离',
         interlock: { on: ['L-15 消毒前置停机', 'L-16 密闭联锁', 'L-17 消毒禁切', 'L-18 排残', 'L-19 排残禁切', 'L-20 放行判据', 'L-21 测点失效'], off: [] },
@@ -432,7 +432,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'no', label: '无',
         points: { AI: -1, AO: 0, DI: -2, DO: -1 },
-        pointList: ['删除 OZ-101/102/103 与 DO-07'],
+        pointList: ['删除 OZ-101/102/103 与 KM-102'],
         signal: '无',
         wire: '无',
         interlock: { on: [], off: ['L-15~L-21 全部消毒类联锁'] },
@@ -672,19 +672,19 @@ function optionOf(key, id) {
    ① 位号是唯一单位，同一台设备只算一次；② 位号类型冲突当场报"撞号"；
    ③ 声明数字与位号清单不一致时，以位号清单为准并列出差额。 */
 const BASE_TAGS = {
-  AI: ['TT-101', 'HT-101', 'TT-102', 'HT-102', 'PDT-101', 'PT-101'],
+  AI: ['TT-101', 'HT-104', 'TT-102', 'HT-102', 'PDT-101', 'PT-101'],
   AO: ['TV-101', 'TV-102', 'HV-101', 'FV-101', 'FV-102', 'FV-103', 'VFD-101'],
   DI: ['ES-101', 'LS-101', 'FD-101', 'VFD-101-FB', 'VFD-101-FAULT'],
-  DO: ['KM-101', 'HA-101', 'DO-07', 'KM-102']
+  DO: ['KM-101', 'HA-101', 'KM-102']
 };
 const BASE_NAMES = {
-  'TT-101': '送风温度', 'HT-101': '送风湿度', 'TT-102': '回风温度', 'HT-102': '回风湿度',
+  'TT-101': '送风温度', 'HT-104': '送风湿度', 'TT-102': '回风温度', 'HT-102': '回风湿度',
   'PDT-101': '房间压差', 'PT-101': '送风静压',
   'TV-101': '表冷阀', 'TV-102': '加热阀', 'HV-101': '加湿阀', 'FV-101': '新风阀',
   'FV-102': '回风阀', 'FV-103': '排风阀', 'VFD-101': '风机频率给定',
   'ES-101': '急停', 'LS-101': '检修门', 'FD-101': '消防', 'VFD-101-FB': '风机运行反馈',
   'VFD-101-FAULT': '风机故障', 'KM-101': '风机接触器', 'HA-101': '声光报警',
-  'DO-07': '臭氧发生器', 'KM-102': '臭氧投加允许'
+  'KM-102': '臭氧发生器'
 };
 
 /* 从一条点位描述里解析：位号（含 01~03 这种区间）、类型、数量 */
@@ -817,12 +817,6 @@ function configConflicts(cfg) {
 
   if (has('reheat', 'hp_cond'))
     add('block', 'C-13 热泵冷凝热回收：现场已否决（2026-12-26）', '理由：冷凝热温度窗口与除湿季不匹配、板换+三通阀+二次泵投入不低、多一套水路维护麻烦。本机组只做电再热 3 级。');
-
-  if (has('reheat', 'hp_cond') && has('coldSource') !== 'hp')
-    add('block', 'C-03 冷凝热回收，但冷源不是热泵', '非热泵冷站没有 45~50 ℃ 冷凝水可用，再热功能悬空，且 R-18 切电再热没有备用 DO。');
-
-  if (has('reheat', 'hp_cond') && has('coldSource', 'hp') && has('heatSource') !== 'electric')
-    add('block', 'C-04 冷凝热再热没有电再热备用', '热泵一停冷凝热立刻消失，送风温度 10 s 内跌到 12.8 ℃，必须有电再热兜底。');
 
   if (has('dehum', 'desiccant') && has('ozone', 'yes'))
     add('block', 'C-05 转轮除湿 + 臭氧消毒', '臭氧经再生排风与转轮串回新风，腐蚀吸附剂并污染洁净区；除非再生与新风做物理隔离，否则不许这么配。');
