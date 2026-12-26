@@ -592,10 +592,23 @@ const V = {
     const pointRows = [
       ['AI 模拟量输入', c.io.AI], ['AO 模拟量输出', c.io.AO],
       ['DI 开关量输入', c.io.DI], ['DO 开关量输出', c.io.DO]
-    ].map(([k, n]) => `<tr><td>${k}</td><td class="num">${n}</td></tr>`).join('');
+    ].map(([k, n]) => `<tr><td>${k}</td><td class="num">${n}</td></tr>`).join('') +
+      `<tr><td>位号去重后合计</td><td class="num"><b>${c.io.total}</b></td></tr>
+       <tr><td class="empty">各选项声明累加（未去重）</td><td class="num empty">${c.declared.AI + c.declared.AO + c.declared.DI + c.declared.DO}</td></tr>`;
+
+    const reconcile = (c.declared.AI + c.declared.AO + c.declared.DI + c.declared.DO) !== c.io.total
+      ? `<div class="note" style="color:#fbbf24">声明累加与位号表差 ${Math.abs(c.declared.AI + c.declared.AO + c.declared.DI + c.declared.DO - c.io.total)} 点：同一台设备（KM-101、HV-101、PT-101、风机运行反馈等）在基数与多个选项里被重复列举，<b>一律按位号去重，不按声明相加</b>。最终以 <code>docs/点表.csv</code> 全量位号表为准。</div>`
+      : '';
+    const conflictNote = c.conflicts.length
+      ? `<div class="note" style="color:#f87171"><b>位号撞号 ${c.conflicts.length} 处</b>：<br>${c.conflicts.join('<br>')}</div>`
+      : '';
+    const untaggedNote = c.untagged.length
+      ? `<div class="note" style="color:#fbbf24">有 ${c.untagged.length} 条增项没有给位号（如"DX 能力需求 AO""四通阀 DO"），未计入上方点数，出图前必须补位号。</div>`
+      : '';
 
     const onList = c.on.length
-      ? c.on.map((x) => `<li>${x}</li>`).join('')
+      ? c.implemented.map((x) => `<li>✅ ${x}<span class="sp" style="display:inline;margin-left:6px">演示层已实现</span></li>`).join('') +
+        c.pending.map((x) => `<li style="color:#fbbf24">⚪ ${x}<span class="sp" style="display:inline;margin-left:6px">文档条款 · 待固件</span></li>`).join('')
       : '<li class="empty">无</li>';
     const offList = c.off.length
       ? c.off.map((x) => `<li style="color:#f87171">${x}（已取消）</li>`).join('')
@@ -650,25 +663,26 @@ const V = {
       <div class="cfg-actions">
         <button class="btn ghost" data-cfg-copy style="height:44px">复制组态摘要</button>
         <button class="btn ghost" data-cfg-reset style="height:44px">恢复现场默认</button>
-        <span class="sp">当前 ${c.io.total} 点 · 启用联锁 ${c.on.length} 条</span>
+        <span class="sp">位号 ${c.io.total} 点 · 联锁 ${c.on.length} 条（已实现 ${c.implemented.length}）</span>
       </div>
     </div>
 
     <details class="cfg-fold" ${compact ? '' : 'open'}>
-      <summary>点位合计 · 联锁增删（当前 ${c.io.total} 点 / ${c.on.length} 条联锁）</summary>
+      <summary>点位合计 · 联锁增删（位号去重 ${c.io.total} 点 / 联锁 ${c.on.length} 条）</summary>
     <div class="grid g3">
       <div class="card">
-        <div class="card-hd"><h2>点位合计</h2><span class="sp">按本组态</span></div>
+        <div class="card-hd"><h2>点位合计</h2><span class="sp">按位号去重</span></div>
         <table>
           <tr><th>类型</th><th>点数</th></tr>
           ${pointRows}
-          <tr><td><b>合计</b></td><td class="num"><b>${c.io.total}</b></td></tr>
         </table>
-        <div class="note">点位变化会直接改变 PLC/扩展模块数量与报价，增减都在这里体现。</div>
+        <div class="note">点位变化会直接改变扩展模块数量与报价。同一台设备只算一次，位号是唯一单位。</div>
+        ${reconcile}${conflictNote}${untaggedNote}
       </div>
       <div class="card">
-        <div class="card-hd"><h2>启用的联锁</h2><span class="sp">${c.on.length} 条</span></div>
+        <div class="card-hd"><h2>启用的联锁</h2><span class="sp">已实现 ${c.implemented.length} · 待固件 ${c.pending.length}</span></div>
         <ul class="cfg-list">${onList}</ul>
+        <div class="note">✅ = 演示层有执行体（有变量改写或拦截）；⚪ = 只有文档与界面，<b>固件里还没写，施工与验收不能当已具备保护</b>。</div>
       </div>
       <div class="card">
         <div class="card-hd"><h2>因组态取消的联锁</h2><span class="sp">${c.off.length} 条</span></div>

@@ -7,11 +7,11 @@ const AHU = {
   sp: { temp: 20, rh: 50, dp: 10, vfdStandby: 25 },
 
   pv: {
-    supplyTemp: 20.3, supplyRH: 49.2,
+    supplyTemp: 22.4, supplyRH: 51.8,
     returnTemp: 26.1, returnRH: 56.4,
     roomTemp: 22.4, roomRH: 51.8,
-    roomDP: 8.2, staticP: 0, airflow: 0, ach: 0,
-    coilTemp: 12.5,
+    roomDP: 0, staticP: 0, airflow: 0, ach: 0,
+    coilTemp: 22.4,
     ozonePpm: 0.0,
     outdoorTemp: 32.6
   },
@@ -20,9 +20,9 @@ const AHU = {
 
   /* 冷热源（厂务侧，非本机组产生）：冷冻水 7/12 ℃、热水 60/50 ℃、干蒸汽 0.4 MPa、电再热 64.5 kW 三级 */
   /* 现场实际：夏季 3 台冷水机组（1 台热泵）供 7/12 ℃；冬季市政供热；纯蒸汽加湿；电再热 64.5 kW 三级 */
-  source: { chwSupply: 7.0, chwReturn: 12.1, hwSupply: 62.0, hwReturn: 51.2,
-            steam: 0.42, flow: true, reheatKw: 0, reheatFrom: 'electric',
-            chillerOn: 3, hpMode: 'cool' },
+  source: { chwSupply: 7.0, chwReturn: 7.2, hwSupply: 62.0, hwReturn: 62.0,
+            steam: 0, flow: false, reheatKw: 0, reheatFrom: 'electric',
+            chillerOn: 0, hpMode: 'cool' },
 
   season: 'summer',                 // summer | winter | transition（控制用的实际工况）
   seasonMode: 'auto',               // auto | summer | winter（用户选择）
@@ -163,12 +163,8 @@ function tickAHU() {
     out.exhaustDamper = Math.max(0, out.exhaustDamper - 10);
   }
 
-  /* --- 冬季禁止表冷（L-37）、冷源不可用禁表冷（L-31） --- */
-  if (AHU.season === 'winter') out.coolValve = Math.max(0, out.coolValve - 12);
-  if (!AHU.source.flow && out.coolValve > 0) out.coolValve = Math.max(0, out.coolValve - 10);
-  if (AHU.season === 'winter' && out.heatValve === 0 && AHU.mode === 'RUN' && !AHU.dehumid) {
-    /* 冬季加热是主回路，不该为 0；这里只做兜底提示，不强制 */
-  }
+  /* --- 冬季禁止表冷（L-37）：立即归零，不留衰减期 --- */
+  if (AHU.season === 'winter') out.coolValve = 0;
 
   /* --- 冷热源侧：由阀位与水流推导，供界面显示 --- */
   AHU.source.reheatKw = AHU.dehumid ? Math.round(out.heatValve / 100 * 645) / 10 : 0;
@@ -180,7 +176,19 @@ function tickAHU() {
   AHU.source.hpMode = AHU.season === 'winter' ? 'heat' : 'cool';
   AHU.source.chwReturn = 7.2 + out.coolValve / 100 * 5.4 + (Math.random() - 0.5) * 0.15;
   AHU.source.hwReturn = 62.0 - out.heatValve / 100 * 11.2 + (Math.random() - 0.5) * 0.3;
-  AHU.source.flow = out.coolValve > 1 || out.heatValve > 1;
+  /* 水流由冷机运行与冷冻水泵推导，绝不由阀位反推 —— 否则表冷一开就"有水"，等于假联锁 */
+  AHU.source.flow = AHU.source.chillerOn > 0 &&
+    (AHU.mode === 'RUN' || AHU.mode === 'STANDBY' || AHU.mode === 'PURGE');
+
+  /* --- L-31 冷源不可用禁表冷：立即关阀、退出除湿、报 E-106 --- */
+  if (!AHU.source.flow && (out.coolValve > 0 || AHU.dehumid)) {
+    out.coolValve = 0;
+    AHU.dehumid = false;
+    if (!AHU.alarms.some((a) => a.code === 'E-106' && a.active)) {
+      AHU.alarms.unshift({ code: 'E-106', name: '冷源不可用 · 表冷已禁', level: 2,
+        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+    }
+  }
 
   /* --- 臭氧消毒 60 min → 自动进排残 30 min → 浓度达标回值班 --- */
   const purging = purgingNow;
@@ -194,7 +202,15 @@ function tickAHU() {
     if (AHU.ozone.phase === 'closing') {
       AHU.ozone.on = false;              /* 阀门没关严之前绝不投臭氧 */
       AHU.ozone.remain = 60 * 60;
-      if (sealed) { AHU.ozone.phase = 'sanitize'; AHU.ozone.on = true; }
+      AHU.ozone.closingT = (AHU.ozone.closingT || 0) + 1;
+      if (sealed) { AHU.ozone.phase = 'sanitize'; AHU.ozone.on = true; AHU.ozone.closingT = 0; }
+      else if (AHU.ozone.closingT > 60) {
+        /* 密闭失败出口：60 s 关不严就转故障，不允许无限停在 closing */
+        AHU.ozone.closingT = 0;
+        AHU.mode = 'FAULT';
+        AHU.alarms.unshift({ code: 'E-110', name: '消毒密闭失败 · 阀门未关严', level: 1,
+          time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+      }
     } else {
       AHU.ozone.on = true;
       AHU.ozone.remain = Math.max(0, AHU.ozone.remain - 1);
@@ -212,7 +228,8 @@ function tickAHU() {
     out.returnDamper = Math.max(0, out.returnDamper - 8);
     AHU.ozone.on = false;
     AHU.ozone.remain = Math.max(0, AHU.ozone.remain - 1);
-    pv.ozonePpm = Math.max(0, pv.ozonePpm - 0.018 * (out.vfd / 50));
+    /* 换气稀释：C(t) = C0·e^(-Q·t/V)，与当前浓度成正比，而不是固定速率 */
+    pv.ozonePpm = Math.max(0, pv.ozonePpm * (1 - 0.055 * (out.vfd / 50)));
     if (AHU.ozone.remain === 0 && pv.ozonePpm < 0.1) { AHU.mode = 'STANDBY'; AHU.ozone.phase = 'idle'; }
   } else {
     AHU.ozone.on = false;

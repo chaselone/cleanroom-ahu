@@ -130,7 +130,14 @@ function bindView() {
     modal('组态摘要已复制', '可直接粘贴给施工单位或自控报价方。', '知道了', null);
   };
   const rs = document.querySelector('[data-cfg-reset]');
-  if (rs) rs.onclick = () => { saveConfig({ ...DEFAULT_CONFIG }); render(); modal('已恢复默认组态', '恢复为当前现场配置（集中冷冻水 + 市政供热 + 纯蒸汽 + 电再热）。', '知道了', null); };
+  if (rs) rs.onclick = () => {
+    if (AHU.mode !== 'OFF') {
+      modal('运行中不能改回默认组态', `当前<b>${modeName(AHU.mode)}</b>。恢复默认会改动结构性组态，等同于在线更换冷热源配置。<br>请先切到「停机」。`, '知道了', null);
+      return;
+    }
+    saveConfig({ ...DEFAULT_CONFIG }); render();
+    modal('已恢复默认组态', '恢复为当前现场配置（集中冷冻水 + 市政供热 + 纯蒸汽 + 电再热）。', '知道了', null);
+  };
 
   document.querySelectorAll('[data-season]').forEach((b) => {
     b.onclick = () => setSeason(b.dataset.season);
@@ -154,7 +161,7 @@ function setMode(mode) {
   if (mode === AHU.mode) return;
   /* 消毒进行中禁止切模式（L-17）：臭氧发生器还在产气，切走就把残臭氧送进洁净区 */
   if (AHU.mode === 'SANITIZE') {
-    modal('消毒进行中，不能切换模式', `臭氧发生器仍在运行，任何模式切换都会把残臭氧送进洁净区或走廊。<br>当前浓度 <b>${AHU.pv.ozonePpm.toFixed(2)} ppm</b>，消毒剩余 ${String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0')}:${String(AHU.ozone.remain % 60).padStart(2, '0')}。<br><br>必须等消毒结束，走完 30 min 排残，浓度降到 0.1 ppm 以下由系统自动放行。`, '知道了', null);
+    modal(AHU.ozone.phase === 'closing' ? '正在关阀密闭，不能切换模式' : '消毒进行中，不能切换模式', `${AHU.ozone.phase === 'closing' ? '三阀正在关闭、风机正在降速，臭氧尚未投入。此时切走会中断密闭过程。' : '臭氧发生器仍在运行，任何模式切换都会把残臭氧送进洁净区或走廊。'}<br>当前浓度 <b>${AHU.pv.ozonePpm.toFixed(2)} ppm</b>，消毒剩余 ${String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0')}:${String(AHU.ozone.remain % 60).padStart(2, '0')}。<br><br>必须等消毒结束，走完 30 min 排残，浓度降到 0.1 ppm 以下由系统自动放行。`, '知道了', null);
     return;
   }
   /* 排残未完成不允许切任何模式（E-105） */
@@ -270,12 +277,22 @@ document.getElementById('alarm-strip').onclick = () => { location.hash = '#/alar
 
 /* 急停：长按触发，防误触。顶栏与总览主控区共用同一套逻辑 */
 function doEstop() {
-  /* 消毒或排残中点急停：臭氧已在外，不能直接回停机把状态清零，强制转排残（L-25） */
+  /* 关阀密闭阶段急停：还没投过臭氧，直接回停机，不做空排（F-04 修复） */
+  if (AHU.mode === 'SANITIZE' && AHU.ozone.phase === 'closing') {
+    AHU.mode = 'OFF';
+    AHU.ozone.on = false; AHU.ozone.phase = 'idle'; AHU.ozone.remain = 0; AHU.ozone.closingT = 0;
+    AHU.alarms.unshift({ code: 'E-104', name: '现场急停（密闭中，未投臭氧）', level: 1,
+      time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+    render(); renderChrome();
+    return;
+  }
+  /* 已投臭氧或排残中急停：臭氧已在外，不能直接回停机清零，强制转排残（L-25） */
   if (AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE') {
     AHU.mode = 'PURGE';
     AHU.ozone.phase = 'purge';
     AHU.ozone.on = false;
-    AHU.ozone.remain = Math.min(AHU.ozone.remain || 30 * 60, 30 * 60);
+    const left = AHU.ozone.remain > 0 ? AHU.ozone.remain : 30 * 60;
+    AHU.ozone.remain = Math.min(left, 30 * 60);
     AHU.alarms.unshift({ code: 'E-104', name: '现场急停 · 转排残', level: 1,
       time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
     render(); renderChrome();
