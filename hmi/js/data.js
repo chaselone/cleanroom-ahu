@@ -24,8 +24,29 @@ const AHU = {
             steam: 0, flow: false, reheatKw: 0, reheatFrom: 'electric',
             chillerOn: 0, hpMode: 'cool' },
 
-  /* 演示用硬接线 DI 注入（默认正常态；真实固件改为 Modbus/ADC 读取） */
-  di: { FS101: true, FRZ101: true, LS101: true, FD101: false, VFD101_FAULT: false },
+  /* ===== 采集层（只读边界）· ds 裁决第1/2条 =====
+     AHU.hw / AHU.ai 只有「采集层」和「演示注入」可以写；业务层一律用 DI()/AI() 读，永不赋值。
+     生产固件：hw 由光耦隔离输入填、ai 由 Modbus/ADC 填；注入函数与界面 data-inject 按钮编译剔除。 */
+  hw: {
+    FS201: true,          /* 冷冻水流开关（DI 独立通道；点表 DI-04 的 FS-101 是加湿器故障，两者不许混） */
+    FRZ101: true,         /* 防冻开关（常闭，断开=防冻） */
+    LS101: true,          /* 检修门（常闭） */
+    FD101: false,         /* 消防（常开，闭合=火警） */
+    VFD101_FAULT: false,  /* 变频器故障辅助触点 */
+    EDM: true,            /* 安全继电器 EDM 反馈（接触器辅助常闭） */
+    CH_RUN: [1, 1, 0],    /* 冷机 01~03 运行干接点 */
+    HP_MODE: 'cool',      /* 热泵模式反馈 cool | heat */
+    SG_READY: true        /* 纯蒸汽发生器就绪干接点 */
+  },
+  /* AI 实测值：null = 断线（<3.6 mA / >21 mA），禁止沿上次值，禁止用推导值顶替 */
+  ai: { supplyTemp: 22.4, supplyRH: 51.8, returnTemp: 26.1, returnRH: 56.4,
+        coilTemp: 14.9, chwSupply: 7.0, chwReturn: 7.2, hwSupply: 62.0, hwReturn: 62.0,
+        roomDP: 0, steamPressure: 0.4 },
+  aiFault: {},            /* { coilTemp: true } —— 演示注入的断线位 */
+  sim: { sourceStop: false },        /* 源侧应答模拟（厂务停泵这一现场动作，不是 DI 写） */
+  pos: { cool: 0, heat: 0, humid: 0 },   /* 阀门关到位反馈（0~100），状态机只认它，不认指令值 */
+  nv: { hpLock: null, hpLastSwitch: 0, hpMode: null },   /* 掉电保持区：演示用内存，固件用 RTC+Flash */
+
   /* L-39 切季六态状态机：idle | close | stopSrc | flowOff | tempFall | done */
   seasonSwitch: { phase: 'idle', t: 0, target: null },
 
@@ -52,6 +73,40 @@ const AHU = {
   bootAt: Date.now()
 };
 
+/* ===== 只读入口（业务层唯一合法的读取方式）=====
+   写 AHU.hw / AHU.ai 的只有 simSensors()（演示采集层）和注入函数；业务函数一律不赋值。 */
+function DI(k) { return AHU.hw[k]; }
+function AI(k) { return AHU.aiFault[k] ? null : AHU.ai[k]; }
+/* 报警结构：active（条件成立）/ latched（已锁存，需人工复位）/ acked（已确认）
+   去重一律按 code + active；条件消失只清 active，不清 latched。 */
+function raiseAlarm(code, name, level, opts) {
+  const o = opts || {};
+  if (AHU.alarms.some((a) => a.code === code && a.active)) return false;
+  AHU.alarms.unshift({ code, name, level, time: new Date().toTimeString().slice(0, 8),
+    acked: false, active: true, latched: o.latched !== false, manual: !!o.manual });
+  return true;
+}
+/* 条件消失：清 active，保留 latched（等待复位） */
+function clearAlarmActive(code) {
+  AHU.alarms.forEach((a) => { if (a.code === code) a.active = false; });
+}
+/* 人工复位单条：条件已消失的才允许移除；条件仍在的只做确认 */
+function resetAlarm(code) {
+  AHU.alarms.forEach((a) => {
+    if (a.code !== code) return;
+    a.acked = true;
+    if (!a.active) a.latched = false;
+  });
+  AHU.alarms = AHU.alarms.filter((a) => a.active || a.latched);
+}
+/* 全复位：只清「条件已消失」的，条件仍成立的一条都不许清 */
+function resetAllAlarms() {
+  AHU.alarms.forEach((a) => { if (!a.active) { a.latched = false; a.acked = true; } });
+  AHU.alarms = AHU.alarms.filter((a) => a.active || a.latched);
+}
+
+
+
 /* 生成 60 个历史点，让首屏趋势图不是空的 */
 (function seedHistory() {
   const base = { temp: 20.2, rh: 49.5, dp: 10.4 };
@@ -73,6 +128,30 @@ function humidityRatio(t, rh) {
   const psat = 610.94 * Math.exp(17.625 * t / (t + 243.04));
   const pv = (rh / 100) * psat;
   return (0.622 * pv / (101325 - pv)) * 1000;
+}
+
+/* ===== 采集层（演示实现）=====
+   生产固件里这一整段换成 Modbus/ADC 读取 + 光耦隔离 DI，业务代码一行不用改。
+   铁律：断线（<3.6 mA / >21 mA）时这里不写值，AI() 返回 null，业务侧必须走安全默认，
+   不许沿上次值，也不许拿推导值顶替（ds 裁决第3条）。 */
+function simSensors(pv, out) {
+  const put = (k, v) => { if (!AHU.aiFault[k]) AHU.ai[k] = +v; };
+  put('supplyTemp', pv.supplyTemp); put('supplyRH', pv.supplyRH);
+  put('returnTemp', pv.returnTemp); put('returnRH', pv.returnRH);
+  put('roomDP', pv.roomDP);
+  /* SPT-101 盘管后温度：这里是"传感器读数"的物理仿真，不是控制环推导 */
+  if (AHU.aiInject && AHU.aiInject.coilTemp != null) put('coilTemp', AHU.aiInject.coilTemp);
+  else put('coilTemp', pv.supplyTemp - 7.5 + out.heatValve / 100 * 6.2);
+  put('chwSupply', AHU.source.chwSupply);
+  put('chwReturn', AHU.source.chwReturnM != null ? AHU.source.chwReturnM : 7.2 + out.coolValve / 100 * 5.4);
+  put('hwSupply', AHU.source.hwSupply);
+  put('hwReturn', AHU.source.hwReturnM != null ? AHU.source.hwReturnM : 62.0 - out.heatValve / 100 * 11.2);
+  put('steamPressure', AHU.source.steamPressure != null ? AHU.source.steamPressure : 0.4);
+  /* 阀门关到位反馈（限速跟随，状态机只认它） */
+  const slew = (cur, tgt) => Math.abs(tgt - cur) <= 2 ? tgt : cur + Math.sign(tgt - cur) * 2;
+  AHU.pos.cool = slew(AHU.pos.cool, out.coolValve);
+  AHU.pos.heat = slew(AHU.pos.heat, out.heatValve);
+  AHU.pos.humid = slew(AHU.pos.humid, out.humidValve);
 }
 
 function tickAHU() {
@@ -124,21 +203,37 @@ function tickAHU() {
     }
   } else {
     out.coolValve = Math.max(0, out.coolValve - 4);
-    /* L-07 防冻例外：防冻动作期间不得关断热水阀，否则盘管冻裂 */
-    if (AHU.di.FRZ101 !== false && pv.coilTemp >= 2) out.heatValve = Math.max(0, out.heatValve - 4);
+    /* L-07 防冻例外：防冻动作期间不得关断热水阀，否则盘管冻裂
+       判据只认实测（AI 返回 null 时按断线处理，见下方 E-304） */
+    const coilForOff = AI('coilTemp');
+    if (DI('FRZ101') !== false && coilForOff != null && coilForOff >= 2) out.heatValve = Math.max(0, out.heatValve - 4);
   }
 
-  /* L-38(c) 风侧对打实证：除湿工况下双阀同开且送风温度斜率几乎不动（两路互相抵消） */
-  AHU.dtslope = AHU.dtslope == null ? 0 : AHU.dtslope * 0.9 + (pv.supplyTemp - (AHU.lastSupplyTemp == null ? pv.supplyTemp : AHU.lastSupplyTemp)) * 0.1;
-  AHU.lastSupplyTemp = pv.supplyTemp;
-  AHU.pvpvpv = out.coolValve > 20 && out.heatValve > 20;
-  AHU.pvpvpvT = AHU.pvpvpv ? (AHU.pvpvpvT || 0) + 1 : 0;
-  if (AHU.pvpvpvT >= 60 && Math.abs(AHU.dtslope) < 0.05) {
-    out.heatValve = 0; AHU.dehumid = false;
-    if (!AHU.alarms.some((a) => a.code === 'E-108' && a.active)) {
-      AHU.alarms.unshift({ code: 'E-108', name: '风侧冷热对打 · 已关热侧并退除湿', level: 2,
-        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+  /* L-38(c) 风侧对打实证 —— 三层判据，缺一层不许判（ds 裁决第3条：斜率单独成立会误杀合法除湿）
+     (a) 冷侧在供冷：TT-201 ≤10 ℃ 且 CH-0x-RUN 至少 1 台（实测干接点）
+     (b) 热侧在供热：TT-203 ≥50 ℃ 或 HP-01-MODE = heat（实测）
+     (c) 30 s 窗口斜率 |ΔT/Δt| < 0.05 ℃/s 且温度既没降也没升（两路互抵） */
+  AHU.lastSupplyTemp = AHU.supplyTempHist && AHU.supplyTempHist.length ? AHU.supplyTempHist[0] : pv.supplyTemp;
+  AHU.supplyTempHist = AHU.supplyTempHist || [];
+  AHU.supplyTempHist.push(pv.supplyTemp);
+  if (AHU.supplyTempHist.length > 31) AHU.supplyTempHist.shift();
+  const win = AHU.supplyTempHist;
+  AHU.dtslope = win.length >= 31 ? (win[win.length - 1] - win[0]) / 30 : 0;   /* ℃/s，30 s 窗口 */
+  AHU.dualValve = out.coolValve > 20 && out.heatValve > 20;
+  AHU.dualValveTicks = AHU.dualValve ? (AHU.dualValveTicks || 0) + 1 : 0;
+  const chwT = AI('chwSupply'), hwT = AI('hwSupply');
+  const aSide = chwT != null && chwT <= 10 && (DI('CH_RUN') || []).some((x) => x === 1);
+  const bSide = (hwT != null && hwT >= 50) || DI('HP_MODE') === 'heat';
+  if (AHU.dualValveTicks >= 60 && Math.abs(AHU.dtslope) < 0.05) {
+    if (!aSide || !bSide) {
+      /* 三层不齐：不许判对打，只报警提示"判据不完整"，不动阀门 */
+      raiseAlarm('E-108', '冷热对打判据不完整 · 未判（缺冷侧或热侧实测）', 3);
+    } else {
+      out.heatValve = 0; AHU.dehumid = false;
+      raiseAlarm('E-108', '风侧冷热对打 · 已关热侧并退除湿', 2);
     }
+  } else if (AHU.dualValveTicks < 60) {
+    clearAlarmActive('E-108');
   }
 
   const cooling = out.coolValve / 100 * 0.9;
@@ -164,7 +259,8 @@ function tickAHU() {
   pv.roomRH = +pv.roomRH.toFixed(1);
   pv.returnTemp = +(pv.roomTemp + 3.6).toFixed(2);
   pv.returnRH = +(pv.roomRH + 4.4).toFixed(1);
-  pv.coilTemp = AHU.di.SPT101_INJECT != null ? AHU.di.SPT101_INJECT : +(pv.supplyTemp - 7.5).toFixed(1);
+  /* 盘管温度不再在这里推导：由采集层 simSensors() 写 AHU.ai.coilTemp，业务侧只经 AI() 读 */
+  simSensors(pv, out);   /* 采集层更新（固件里这段换成 Modbus/ADC 读取） */
 
   /* --- 压差：回风阀主控，排风阀辅控 --- */
   /* e > 0 表示压差偏低、需要升压：回风阀【关小】→ 回风减少 → 正压回升
@@ -200,13 +296,12 @@ function tickAHU() {
   AHU.source.hpMode = AHU.season === 'summer' ? 'cool'
     : AHU.season === 'winter' ? (AHU.source.chillerOn > 0 ? 'heat' : 'idle')
     : (AHU.hpTransition || 'cool');
-  /* L-38 补充硬约束：过渡季进入除湿时，热泵不得供热（否则 L-02 的 4 h 豁免会放行风侧冷热对打） */
-  if (AHU.season !== 'summer' && AHU.dehumid && (AHU.hpTransition || 'cool') === 'heat') {
-    AHU.hpTransition = 'cool';
-    if (!AHU.alarms.some((a) => a.code === 'E-108' && a.active)) {
-      AHU.alarms.unshift({ code: 'E-108', name: '除湿工况逼迫热泵转供冷 · 当日锁定', level: 2,
-        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
-    }
+  /* L-38 补充硬约束：过渡季进入除湿时，热泵不得供热（否则 L-02 的 4 h 豁免会放行风侧冷热对打）
+     不许绕过当日锁定直接改 hpTransition（ds 裁决：3 min/当日锁必须由 nv 保持）；
+     真需要换向时把请求交给工程师，界面给"已锁定，需停机换向"，不自动写。 */
+  if (AHU.season !== 'summer' && AHU.dehumid && (AHU.nv.hpMode || 'cool') === 'heat') {
+    AHU.dehumid = false;                       /* 先禁除湿，不改热泵模式 */
+    raiseAlarm('E-108', '热泵在供热 · 本时段禁除湿（当日锁定，需停机换向后人工放行）', 2);
   }
 
   /* 纯蒸汽：本机不控发生器本体，只看就绪接点；阀组开度决定实际加湿量 */
@@ -214,21 +309,22 @@ function tickAHU() {
   AHU.source.steam = AHU.source.sgReady ? 0.32 + out.humidValve / 100 * 0.06 : 0;
   AHU.source.chwReturn = 7.2 + out.coolValve / 100 * 5.4 + (Math.random() - 0.5) * 0.15;
   AHU.source.hwReturn = 62.0 - out.heatValve / 100 * 11.2 + (Math.random() - 0.5) * 0.3;
-  /* 水流只认 FS-201 冷冻水流开关硬接点。
+  AHU.source.chwReturnM = AHU.source.chwReturn;   /* 采集层读到的实测值（供 simSensors 使用） */
+  AHU.source.hwReturnM = AHU.source.hwReturn;
+  /* 水流只认 FS-201 冷冻水流开关硬接点（独立 DI 通道，与 DI-04 的 FS-101 加湿器故障无关）。
      v0.5 曾写"由冷机运行推导"，但冷机台数本身由阀位反推，等于 coolValve→chillerOn→flow 两跳自证。
-     现在 flow 与阀位、冷机台数全部解耦：断流就是开关断，不靠任何推导。 */
-  AHU.source.flow = AHU.di.FS101 === true;
+     现在 flow 与阀位、冷机台数全部解耦：断流就是开关断，不靠任何推导。不许业务代码改写该接点。 */
+  AHU.source.flow = DI('FS201') === true && !AHU.sim.sourceStop;
 
-  /* --- L-31 冷源不可用禁表冷：FS-201 断，或回水温度 >13 ℃ 持续 60 s --- */
-  AHU.source.chwHighT = AHU.source.chwReturn > 13 ? (AHU.source.chwHighT || 0) + 1 : 0;
-  const chwFail = AHU.di.FS101 !== true || AHU.source.chwHighT >= 60;
+  /* --- L-31 冷源不可用禁表冷：FS-201 断，或回水温度 >13 ℃ 持续 60 s，或回水温度断线 --- */
+  const chwRetM = AI('chwReturn');
+  AHU.source.chwHighT = chwRetM != null && chwRetM > 13 ? (AHU.source.chwHighT || 0) + 1 : 0;
+  const chwFail = DI('FS201') !== true || AHU.sim.sourceStop || chwRetM == null || AHU.source.chwHighT >= 60;
+
   if (chwFail && (out.coolValve > 0 || AHU.dehumid)) {
     out.coolValve = 0;
     AHU.dehumid = false;
-    if (!AHU.alarms.some((a) => a.code === 'E-106' && a.active)) {
-      AHU.alarms.unshift({ code: 'E-106', name: '冷源不可用 · 表冷已禁', level: 2,
-        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
-    }
+    raiseAlarm('E-106', '冷源不可用 · 表冷已禁', 2);
   }
 
   /* --- 臭氧消毒 60 min → 自动进排残 30 min → 浓度达标回值班 --- */
@@ -279,36 +375,37 @@ function tickAHU() {
     pv.ozonePpm = Math.max(0, pv.ozonePpm - 0.05);
   }
 
-  /* --- L-39 切季断流互锁：六态状态机，每态 120 s 超时回退 --- */
+  /* --- L-39 切季断流互锁：六态状态机，每态 120 s 超时回退 ---
+     铁律（ds 裁决第2条）：状态机不许写任何 DI，也不许用指令值冒充关到位；
+     close 只认阀门关到位反馈 AHU.pos，stopSrc/flowOff 只认 FS-201 硬接点。 */
   const SS = AHU.seasonSwitch;
   if (SS && SS.phase !== 'idle') {
     SS.t += 1;
-    const toAlarm = (code, name) => {
-      if (!AHU.alarms.some((a) => a.code === code && a.active)) {
-        AHU.alarms.unshift({ code, name, level: 2,
-          time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
-      }
-    };
+    const toAlarm = (code, name) => raiseAlarm(code, name, 2);
     if (SS.phase === 'close') {
-      if (out.coolValve === 0 && out.heatValve === 0) { SS.phase = 'stopSrc'; SS.t = 0; }
+      if (AHU.pos.cool === 0 && AHU.pos.heat === 0) { SS.phase = 'stopSrc'; SS.t = 0; }
     } else if (SS.phase === 'stopSrc') {
-      if (SS.t === 4) AHU.di.FS101 = false;          /* 模拟源侧响应：4 s 后断流 */
-      if (AHU.di.FS101 === false) { SS.phase = 'flowOff'; SS.t = 0; }
+      /* 源侧停泵是现场动作：演示由 sim.sourceStop 模拟，固件由冷机通讯回执确认 */
+      if (AHU.source.flow === false) { SS.phase = 'flowOff'; SS.t = 0; }
     } else if (SS.phase === 'flowOff') {
-      if (AHU.di.FS101 === false) { SS.phase = 'tempFall'; SS.t = 0; }
+      /* 断流必须真实存在（FS-201 断），不许靠 SS.t 计时器自证 */
+      if (DI('FS201') !== true || AHU.sim.sourceStop) { SS.phase = 'tempFall'; SS.t = 0; }
     } else if (SS.phase === 'tempFall') {
-      if (AHU.source.chwReturn < 9.5 || SS.t >= 6) {
+      const retM = AI('chwReturn'), supM = AI('chwSupply');
+      const dT = (retM != null && supM != null) ? Math.abs(retM - supM) : null;
+      /* 只认实测温差 <2 K；无 SS.t 兜底放行，超时走 120 s 回退 */
+      if (dT != null && dT < 2) {
         AHU.season = SS.target; AHU.seasonMode = SS.target === 'summer' ? 'summer' : SS.target === 'winter' ? 'winter' : 'auto';
         AHU.seasonHold = 0; AHU.seasonPending = null;
         SS.phase = 'done'; SS.t = 0;
         toAlarm('E-510', `切季完成 · 已进${SS.target === 'winter' ? '冬季' : SS.target === 'summer' ? '夏季' : '过渡季'}`);
       }
     } else if (SS.phase === 'done') {
-      if (SS.t >= 3) { AHU.di.FS101 = true; SS.phase = 'idle'; SS.t = 0; SS.target = null; }
+      if (SS.t >= 3) { SS.phase = 'idle'; SS.t = 0; SS.target = null; }
     }
     if (SS.t > 120 && SS.phase !== 'done') {
       toAlarm('E-512', '切季断流超时 · 已回退，季节未切换');
-      AHU.di.FS101 = true; SS.phase = 'idle'; SS.t = 0; SS.target = null;
+      SS.phase = 'idle'; SS.t = 0; SS.target = null;
     }
   }
 
@@ -330,33 +427,45 @@ function tickAHU() {
     AHU.seasonPending = null;
   }
 
-  /* --- L-07 防冻（演示层执行体）：SPT-101 <2 ℃ 或 FRZ-101 断 → 不停热水阀、投循环泵、关新风、60 s 后停风机 --- */
-  const freezeActive = AHU.di.FRZ101 === false || pv.coilTemp < 2;
+  /* --- L-07 防冻（执行体）：FRZ-101 断 或 SPT-101 <2 ℃ → 不停热水阀、投循环泵、关新风、60 s 后停风机
+     判据只认实测；SPT-101 断线按 E-304 处理，此时冷热阀全部归零（安全默认） --- */
+  const coilM = AI('coilTemp');
+  const coilFault = coilM == null;
+  const freezeActive = DI('FRZ101') === false || (coilM != null && coilM < 2);
   AHU.out.freezePump = freezeActive ? 1 : 0;
-  if (freezeActive) {
+  if (coilFault) {
+    /* 断线 → 该回路安全默认：冷 0 / 热 0 / 湿 0，禁止保持上次输出 */
+    out.coolValve = 0; out.heatValve = 0; out.humidValve = 0;
+    raiseAlarm('E-304', 'SPT-101 断线（<3.6 mA / >21 mA）· 冷/热/湿已切安全默认', 2);
+    AHU.freezeT = 0;
+  } else if (freezeActive) {
     if (AHU.mode !== 'OFF' || out.heatValve > 0) out.freshDamper = Math.max(0, out.freshDamper - 20);
     AHU.freezeT = (AHU.freezeT || 0) + 1;
-    if (!AHU.alarms.some((a) => a.code === 'E-102')) {
-      AHU.alarms.unshift({ code: 'E-102', name: '防冻保护动作 · 热水阀保持、投循环泵', level: 1,
-        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
-    }
+    raiseAlarm('E-102', '防冻保护动作 · 热水阀保持、投循环泵', 1, { manual: true });
     if (AHU.freezeT >= 60 && AHU.mode !== 'OFF') AHU.mode = 'FAULT';
-  } else { AHU.freezeT = 0; }
-
-  /* --- L-23 消防：FD-101 闭合 → 停机、关新风/回风、开排风 --- */
-  if (AHU.di.FD101) {
-    AHU.mode = 'FAULT';
-    out.freshDamper = 0; out.returnDamper = 0; out.exhaustDamper = 100;
-    if (!AHU.alarms.some((a) => a.code === 'E-103')) {
-      AHU.alarms.unshift({ code: 'E-103', name: '消防联动 · 停机排烟', level: 1,
-        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
-    }
+  } else {
+    AHU.freezeT = 0;
+    clearAlarmActive('E-102');
   }
 
-  /* --- L-09 风机故障（演示层只报警，停机留固件）：VFD-101-FAULT 闭合 --- */
-  if (AHU.di.VFD101_FAULT && !AHU.alarms.some((a) => a.code === 'E-101')) {
-    AHU.alarms.unshift({ code: 'E-101', name: '送风机故障（演示层仅报警）', level: 1,
-      time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+  /* --- L-23 消防：FD-101 闭合 → 停机、关新风/回风、开排风（硬接线由安全继电器直切，软件只跟随） --- */
+  if (DI('FD101')) {
+    AHU.mode = 'FAULT';
+    out.freshDamper = 0; out.returnDamper = 0; out.exhaustDamper = 100;
+    out.coolValve = 0; out.heatValve = 0; out.humidValve = 0;
+    raiseAlarm('E-103', '消防联动 · 停机排烟', 1, { manual: true });
+  } else {
+    clearAlarmActive('E-103');
+  }
+
+  /* --- L-09 风机故障：VFD-101-FAULT 闭合 → 停加热/加湿、关冷热阀、转 FAULT（L-09 执行体） --- */
+  if (DI('VFD101_FAULT')) {
+    out.coolValve = 0; out.heatValve = 0; out.humidValve = 0;
+    out.vfd = Math.max(0, out.vfd - 20);
+    AHU.mode = 'FAULT';
+    raiseAlarm('E-101', '送风机故障 · 已停加热加湿、关冷热阀', 1, { manual: true });
+  } else {
+    clearAlarmActive('E-101');
   }
 
   /* --- 负压倒灌：无条件立即报警，正负分开计数 --- */
@@ -382,31 +491,40 @@ function pushHistory(k, v) {
   if (arr.length > 120) arr.shift();
 }
 
-/* 报警判定：返回新增的报警 */
+/* 报警判定：返回新增的报警
+   去重按 code+active；条件消失清 active、保留 latched 等人工复位（ds 裁决第3条） */
 function evaluateAlarms() {
   const pv = AHU.pv, sp = AHU.sp;
   const hit = [];
-  const now = new Date().toTimeString().slice(0, 8);
 
-  const raise = (code, name, level) => {
-    if (AHU.alarms.some((a) => a.code === code && a.active)) return;
-    AHU.alarms.unshift({ code, name, level, time: now, acked: false, active: true });
-    hit.push(code);
-  };
+  const raise = (code, name, level, opts) => { if (raiseAlarm(code, name, level, opts)) hit.push(code); };
+  const clear = (code) => clearAlarmActive(code);
 
-  const clear = (code) => {
-    AHU.alarms = AHU.alarms.filter((a) => !(a.code === code && a.active));
-  };
+  /* --- E-304 传感器断线：每路 AI 独立判据，断线即输出安全默认，不许沿上次值 --- */
+  const AI_KEYS = ['supplyTemp', 'supplyRH', 'returnTemp', 'returnRH', 'coilTemp',
+                   'chwSupply', 'chwReturn', 'hwSupply', 'hwReturn', 'roomDP', 'steamPressure'];
+  const broken = AI_KEYS.filter((k) => AI(k) == null);
+  if (broken.length) {
+    raise('E-304', `传感器断线：${broken.join('/')} · 对应回路已切安全默认`, 2, { manual: true });
+    /* 冷/热/湿回路断线 → 全部归零，禁止保持 */
+    if (broken.includes('supplyTemp') || broken.includes('coilTemp') || broken.includes('chwReturn')) out_cool() ;
+    if (broken.includes('supplyRH') || broken.includes('coilTemp')) out_humid();
+  } else {
+    clear('E-304');
+  }
+  function out_cool() { AHU.out.coolValve = 0; AHU.out.heatValve = 0; }
+  function out_humid() { AHU.out.humidValve = 0; }
 
-  if (Math.abs(pv.supplyTemp - sp.temp) > 3) raise('E-202', '送风温度超限', 2); else clear('E-202');
-  if (Math.abs(pv.supplyRH - sp.rh) > 10) raise('E-303', '送风湿度超限', 3); else clear('E-303');
-  if (pv.roomDP < 2) raise('E-201', '房间压差过低', 2); else if (pv.roomDP > 5) clear('E-201');
+  const st = AI('supplyTemp'), srh = AI('supplyRH'), dp = AI('roomDP');
+  if (st != null && Math.abs(st - sp.temp) > 3) raise('E-202', '送风温度超限', 2); else clear('E-202');
+  if (srh != null && Math.abs(srh - sp.rh) > 10) raise('E-303', '送风湿度超限', 3); else clear('E-303');
+  if (dp != null && dp < 2) raise('E-201', '房间压差过低', 2); else if (dp != null && dp > 5) clear('E-201');
   if (pv.ach < 25 && AHU.mode === 'RUN') raise('E-305', '换气次数不足', 2); else clear('E-305');
 
   AHU.filters.forEach((f) => {
     const map = { G4: ['E-301', '初效过滤器堵塞', 3], F8: ['E-302', '中效过滤器堵塞', 3], H13: ['E-203', '高效过滤器阻力高', 2] };
     const [code, name, lv] = map[f.id];
-    if (f.dp > f.alarm || f.dp >= f.init * 1.5) raise(code, name, lv);
+    if (f.dp > f.alarm || f.dp >= f.init * 1.5) raise(code, name, lv); else clear(code);
   });
 
   return hit;

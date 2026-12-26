@@ -526,9 +526,10 @@ const V = {
       <div class="alarm-item lv-${a.level} ${a.acked ? 'acked' : ''}">
         <div class="alarm-main">
           <div class="alarm-title">${a.name}</div>
-          <div class="alarm-meta"><span class="alarm-code">${a.code}</span> · ${a.time} · ${lvlName(a.level)}${a.acked ? ' · 已确认' : ''}</div>
+          <div class="alarm-meta"><span class="alarm-code">${a.code}</span> · ${a.time} · ${lvlName(a.level)}${a.acked ? ' · 已确认' : ''}${a.latched && !a.active ? ' · <b>待复位</b>（条件已消失）' : ''}${a.active && a.latched ? ' · 锁存' : ''}</div>
         </div>
         ${a.active && !a.acked ? `<button class="btn ghost" style="height:44px;min-height:44px;padding:0 14px" data-ack="${a.code}">确认</button>` : ''}
+        ${a.latched && !a.active ? `<button class="btn primary" style="height:44px;min-height:44px;padding:0 14px" data-reset="${a.code}">复位</button>` : ''}
       </div>`;
 
     return `
@@ -785,8 +786,8 @@ const V = {
       </div>
       <div class="note" style="margin:12px 0 6px">过渡季热泵模式（同一台热泵只能一种模式，当日锁定）</div>
       <div class="btn-row">
-        <button class="btn ${(AHU.hpTransition || 'cool') === 'cool' ? 'primary' : ''}" data-hpmode="cool">热泵供冷</button>
-        <button class="btn ${(AHU.hpTransition || 'cool') === 'heat' ? 'primary' : ''}" data-hpmode="heat">热泵供热</button>
+        <button class="btn ${(AHU.source.hpMode || 'cool') === 'cool' ? 'primary' : ''}" data-hpmode="cool">热泵供冷</button>
+        <button class="btn ${(AHU.source.hpMode || 'cool') === 'heat' ? 'primary' : ''}" data-hpmode="heat">热泵供热</button>
       </div>
       <div class="note">仅过渡季生效：夏季强制制冷、冬季由市政供热（热泵可停）。切模式需停机 ≥3 min 并确认断流（L-38）。</div>
       <table>
@@ -802,20 +803,22 @@ const V = {
     </div>
 
     <div class="card">
-      <div class="card-hd"><h2>安全链注入（演示用）</h2><span class="sp">固件里没有这些开关</span></div>
+      <div class="card-hd"><h2>安全链注入（演示用）</h2><span class="sp">只写采集层，固件里编译剔除</span></div>
       <div class="note" style="margin-bottom:10px">
-        真实机组的这四路是<b>硬接线</b>，直进安全链，不经过通讯。这里给四个注入开关，用来验证
-        P0 联锁在演示层是否真的拦得住 —— 不是给你日常操作用的。
+        真实机组的这四路是<b>硬接线</b>，直进安全继电器，不经过 MCU。这里给几个注入开关，只模拟
+        <b>采集层</b>（断线/接点动作），用来验证联锁在演示层是否真的拦得住 —— 业务代码不许改写接点，
+        生产固件里这段与按钮一并编译剔除。
       </div>
       <div class="btn-row">
-        <button class="btn ${AHU.di.FRZ101 === false ? 'danger' : 'ghost'}" data-inject="FRZ101">${AHU.di.FRZ101 === false ? 'FRZ-101 已断开（防冻动作中）' : '注入 FRZ-101 断开'}</button>
-        <button class="btn ${AHU.di.LS101 === false ? 'danger' : 'ghost'}" data-inject="LS101">${AHU.di.LS101 === false ? 'LS-101 已断开（检修门开）' : '注入 LS-101 断开'}</button>
-        <button class="btn ${AHU.di.FD101 ? 'danger' : 'ghost'}" data-inject="FD101">${AHU.di.FD101 ? 'FD-101 已闭合（消防）' : '注入 FD-101 闭合'}</button>
-        <button class="btn ${AHU.di.VFD101_FAULT ? 'danger' : 'ghost'}" data-inject="VFD101_FAULT">${AHU.di.VFD101_FAULT ? 'VFD 故障已注入' : '注入 VFD-101 故障'}</button>
-        <button class="btn ${AHU.di.FS101 === false ? 'danger' : 'ghost'}" data-inject="FS101">${AHU.di.FS101 === false ? 'FS-201 已断（冷源失流）' : '注入 FS-201 断流'}</button>
-        <button class="btn ${AHU.di.SPT101_INJECT != null ? 'danger' : 'ghost'}" data-inject="SPT">${AHU.di.SPT101_INJECT != null ? 'SPT-101 已注入 1.5 ℃' : '注入 SPT-101 = 1.5 ℃'}</button>
+        <button class="btn ${DI('FRZ101') === false ? 'danger' : 'ghost'}" data-inject="FRZ101">${DI('FRZ101') === false ? 'FRZ-101 已断开（防冻动作中）' : '注入 FRZ-101 断开'}</button>
+        <button class="btn ${DI('LS101') === false ? 'danger' : 'ghost'}" data-inject="LS101">${DI('LS101') === false ? 'LS-101 已断开（检修门开）' : '注入 LS-101 断开'}</button>
+        <button class="btn ${DI('FD101') ? 'danger' : 'ghost'}" data-inject="FD101">${DI('FD101') ? 'FD-101 已闭合（消防）' : '注入 FD-101 闭合'}</button>
+        <button class="btn ${DI('VFD101_FAULT') ? 'danger' : 'ghost'}" data-inject="VFD101_FAULT">${DI('VFD101_FAULT') ? 'VFD 故障已注入' : '注入 VFD-101 故障'}</button>
+        <button class="btn ${DI('FS201') === false ? 'danger' : 'ghost'}" data-inject="FS201">${DI('FS201') === false ? 'FS-201 已断（冷源失流）' : '注入 FS-201 断流'}</button>
+        <button class="btn ${AHU.aiFault.coilTemp ? 'danger' : 'ghost'}" data-inject="coilTemp">${AHU.aiFault.coilTemp ? 'SPT-101 断线（<3.6 mA）' : '注入 SPT-101 断线'}</button>
+        <button class="btn ${AHU.sim.sourceStop ? 'danger' : 'ghost'}" data-inject="srcStop">${AHU.sim.sourceStop ? '源侧已停泵（厂务动作）' : '模拟源侧停泵'}</button>
       </div>
-      <div class="note">防冻：投循环泵、热水阀不关断、关新风、风机 60 s 后停 → FAULT + E-102。检修门与消防：直接拦启动。FS-201 断：表冷阀立即归零、退除湿、报 E-106。</div>
+      <div class="note">防冻：投循环泵、热水阀不关断、关新风、风机 60 s 后停 → FAULT + E-102。检修门与消防：直接拦启动。FS-201 断：表冷阀立即归零、退除湿、报 E-106。SPT-101 断线：冷/热/湿全部切安全默认并报 E-304，不许沿上次值。</div>
     </div>
 
     <div class="card">
@@ -823,9 +826,9 @@ const V = {
       <table>
         <tr><th>参数</th><th>值</th><th>说明</th></tr>
         <tr><td>温度 Kp / Ti / Td</td><td class="num">3.0 / 120 s / 20 s</td><td>双阀互斥，死区 ±0.8 ℃</td></tr>
-        <tr><td>压差 Kp / Ti</td><td class="num">2.0 / 60 s</td><td>变频为主、新风阀为辅</td></tr>
+        <tr><td>压差 Kp / Ti</td><td class="num">2.0 / 60 s</td><td>回风阀主控、排风阀辅控（§4.3）</td></tr>
         <tr><td>过滤报警阈值</td><td class="num">150 / 300 / 450 Pa</td><td>初效 / 中效 / 高效</td></tr>
-        <tr><td>防冻动作值</td><td class="num">2 ℃</td><td>低于即停机保护</td></tr>
+        <tr><td>防冻动作值</td><td class="num">2 ℃</td><td>低于即动作：投循环泵、热水阀不关断、关新风，60 s 后停风机（不停热水阀，L-07）</td></tr>
       </table>
     </div>
 

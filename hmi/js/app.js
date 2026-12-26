@@ -97,6 +97,11 @@ function bindView() {
     };
   });
 
+  /* 报警复位：只清「条件已消失」的；条件仍在的只做确认，不许清（ds 裁决第3条） */
+  document.querySelectorAll('[data-reset]').forEach((b) => {
+    b.onclick = () => { resetAlarm(b.dataset.reset); render(); renderChrome(); };
+  });
+
   /* 组态选择：选完立刻重算点位/联锁/通讯，并落盘 */
   document.querySelectorAll('[data-cfg]').forEach((b) => {
     b.onclick = () => {
@@ -148,41 +153,49 @@ function bindView() {
   document.querySelectorAll('[data-hpmode]').forEach((b) => {
     b.onclick = () => {
       const next = b.dataset.hpmode;
-      if ((AHU.hpTransition || 'cool') === next) return;
+      if ((AHU.source.hpMode || 'cool') === next) return;
       if (AHU.mode !== 'OFF' && AHU.mode !== 'STANDBY') {
         modal('热泵模式需停机切换', '热泵同一时刻只能一种模式，换向要等压缩机停机 ≥3 min 并确认旧侧水流已断（L-38）。<br>请先切到「停机」。', '知道了', null);
         return;
       }
+      if (AHU.seasonSwitch && AHU.seasonSwitch.phase !== 'idle') {
+        modal('切季进行中，禁止换向', 'L-39 六态状态机正在推进（断流/降温确认），此时改热泵模式会让状态机判据失效。<br>等切季完成或超时回退后再改。', '知道了', null);
+        return;
+      }
       const today = new Date().toISOString().slice(0, 10);
-      let lock = null;
-      try { lock = JSON.parse(localStorage.getItem('ahu.hpLock') || 'null'); } catch (e) {}
+      const lock = AHU.nv.hpLock;          /* 掉电保持区；固件用 RTC+Flash，演示用内存 */
       const now = Date.now();
       if (lock && lock.date === today && lock.mode !== next) {
         modal('当日已锁定，不能再改', `今天已经把热泵锁为<b>${lock.mode === 'heat' ? '供热' : '供冷'}</b>（${lock.at}）。<br>过渡季模式当日锁定是为了防止日内来回换向把压缩机拉伤。<br>跨日或工程师复位后才可再改。`, '知道了', null);
         return;
       }
-      if (now - (AHU.hpModeAt || 0) < 180000) {
-        const left = Math.ceil((180000 - (now - (AHU.hpModeAt || 0))) / 1000);
+      if (now - (AHU.nv.hpLastSwitch || 0) < 180000) {
+        const left = Math.ceil((180000 - (now - (AHU.nv.hpLastSwitch || 0))) / 1000);
         modal('热泵换向保护中', `距上次换向不足 3 min（还需 ${left} s）。<br>压缩机最小停机时间不够就换向，会把高低压拉到保护值。`, '知道了', null);
         return;
       }
-      AHU.hpModeAt = now;
-      try { localStorage.setItem('ahu.hpLock', JSON.stringify({ date: today, mode: next, at: new Date().toTimeString().slice(0, 5) })); } catch (e) {}
+      AHU.nv.hpLastSwitch = now;
+      AHU.nv.hpMode = next;
+      AHU.nv.hpLock = { date: today, mode: next, at: new Date().toTimeString().slice(0, 5) };
       AHU.hpTransition = next;
       AHU.alarms.unshift({ code: 'E-108', name: `热泵模式改为${next === 'heat' ? '制热' : '制冷'} · 当日锁定`, level: 3,
-        time: new Date().toTimeString().slice(0, 8), acked: true, active: false });
+        time: new Date().toTimeString().slice(0, 8), acked: true, active: false, latched: false });
       render(); renderChrome();
       modal('热泵模式已改', `过渡季热泵改为<b>${next === 'heat' ? '供热' : '供冷'}</b>，当日锁定，跨日或人工复位后才可再改。`, '知道了', null);
     };
   });
 
+  /* 安全链注入（采集层模拟）：只写 AHU.hw / AHU.aiFault / AHU.sim，绝不写业务状态。
+     生产固件里这一段与界面按钮一并编译剔除（ds 裁决第1条）。 */
   document.querySelectorAll('[data-inject]').forEach((b) => {
     b.onclick = () => {
       const k = b.dataset.inject;
-      if (k === 'SPT') AHU.di.SPT101_INJECT = AHU.di.SPT101_INJECT != null ? null : 1.5;
-      else if (k === 'FRZ101') AHU.di.FRZ101 = AHU.di.FRZ101 === false;
-      else if (k === 'LS101') AHU.di.LS101 = AHU.di.LS101 === false;
-      else AHU.di[k] = !AHU.di[k];
+      if (k === 'coilTemp') AHU.aiFault.coilTemp = !AHU.aiFault.coilTemp;
+      else if (k === 'chwReturn') AHU.aiFault.chwReturn = !AHU.aiFault.chwReturn;
+      else if (k === 'srcStop') AHU.sim.sourceStop = !AHU.sim.sourceStop;
+      else if (k === 'FRZ101') AHU.hw.FRZ101 = AHU.hw.FRZ101 === false;
+      else if (k === 'LS101') AHU.hw.LS101 = AHU.hw.LS101 === false;
+      else AHU.hw[k] = !AHU.hw[k];
       render(); renderChrome();
     };
   });
@@ -233,26 +246,26 @@ function setMode(mode) {
     '确认切换', () => { AHU.mode = mode; render(); renderChrome(); });
 }
 
-/* ---- 启动前 P0 拦截（只拦启动，停止/消毒/排残永远放行）：消防 > 防冻 > 检修门 ---- */
+/* ---- 启动前 P0 拦截（只拦启动，停止/消毒/排残永远放行）：消防 > 防冻 > 检修门
+   判据一律经 DI()/AI() 读采集层，不再直接摸 AHU.di ---- */
 function raiseP0(code, name, level) {
-  if (!AHU.alarms.some((a) => a.code === code && a.active)) {
-    AHU.alarms.unshift({ code, name, level,
-      time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
-  }
+  raiseAlarm(code, name, level, { manual: true });
 }
 function blockStart(mode) {
-  if (AHU.di.FD101) {
+  if (DI('FD101')) {
     raiseP0('E-103', '消防联动 · 禁止启动', 1);
     AHU.mode = 'FAULT';
     modal('消防联动，禁止启动', 'FD-101 闭合（火警）。机组转故障：新风阀与回风阀关闭、排风阀全开。<br>消防信号消失后需手动复位。', '知道了', null);
     render(); renderChrome(); return true;
   }
-  if (AHU.di.FRZ101 === false || AHU.pv.coilTemp < 2) {
+  const coilM = AI('coilTemp');
+  if (DI('FRZ101') === false || (coilM != null && coilM < 2)) {
     raiseP0('E-102', '防冻保护动作 · 禁止启动', 1);
-    modal('防冻保护动作，禁止启动', `盘管表面温度 <b>${AHU.pv.coilTemp.toFixed(1)} ℃</b>（或 FRZ-101 断开）。<br>此时启动会把 0 ℃ 以下新风送进盘管，直接冻裂。<br>已投循环泵 PMP-101、保持热水阀不关断。等盘管温度回到 2 ℃ 以上再启。`, '知道了', null);
+    const shown = coilM == null ? '--' : coilM.toFixed(1);
+    modal('防冻保护动作，禁止启动', `盘管表面温度 <b>${shown} ℃</b>（或 FRZ-101 断开）。<br>此时启动会把 0 ℃ 以下新风送进盘管，直接冻裂。<br>已投循环泵 PMP-101、保持热水阀不关断。等盘管温度回到 2 ℃ 以上再启。`, '知道了', null);
     render(); renderChrome(); return true;
   }
-  if (AHU.di.LS101 === false) {
+  if (DI('LS101') === false) {
     raiseP0('E-401', '检修门打开 · 禁止启动', 1);
     modal('检修门未关，禁止启动', 'LS-101 断开（检修门打开）。启动风机可能把人员衣物/工具吸入，或造成压差失控。<br>关门后报警自动清除。', '知道了', null);
     render(); renderChrome(); return true;
@@ -355,32 +368,33 @@ window.addEventListener('hashchange', route);
 window.addEventListener('resize', () => { if (ROUTES[current].after) ROUTES[current].after(); });
 document.getElementById('alarm-strip').onclick = () => { location.hash = '#/alarms'; };
 
-/* 急停：长按触发，防误触。顶栏与总览主控区共用同一套逻辑 */
+/* 急停（演示层）：只负责界面状态与臭氧安全处置。
+   ⚠ 真机切断由安全继电器执行：ES-101 双常闭串 S11/S12·S21/S22，强制导向 13/14 直断 KM-101 线圈，
+   MCU 只做状态显示与报警，不承担切断（ds 裁决第3条）。长按 1 s 只是防误触的界面确认，不是安全功能。 */
 function doEstop() {
+  const bail = (code, name, mode) => {
+    AHU.mode = mode;
+    raiseAlarm(code, name, 1, { manual: true });
+  };
   /* 关阀密闭阶段急停：还没投过臭氧，直接回停机，不做空排（F-04 修复） */
   if (AHU.mode === 'SANITIZE' && AHU.ozone.phase === 'closing') {
-    AHU.mode = 'OFF';
     AHU.ozone.on = false; AHU.ozone.phase = 'idle'; AHU.ozone.remain = 0; AHU.ozone.closingT = 0;
-    AHU.alarms.unshift({ code: 'E-104', name: '现场急停（密闭中，未投臭氧）', level: 1,
-      time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+    bail('E-104', '现场急停（密闭中，未投臭氧）', 'OFF');
     render(); renderChrome();
     return;
   }
   /* 已投臭氧或排残中急停：臭氧已在外，不能直接回停机清零，强制转排残（L-25） */
   if (AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE') {
-    AHU.mode = 'PURGE';
     AHU.ozone.phase = 'purge';
     AHU.ozone.on = false;
     const left = AHU.ozone.remain > 0 ? AHU.ozone.remain : 30 * 60;
     AHU.ozone.remain = Math.min(left, 30 * 60);
-    AHU.alarms.unshift({ code: 'E-104', name: '现场急停 · 转排残', level: 1,
-      time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+    bail('E-104', '现场急停 · 转排残', 'PURGE');
     render(); renderChrome();
     return;
   }
-  AHU.mode = 'OFF';
-  AHU.alarms.unshift({ code: 'E-104', name: '现场急停', level: 1,
-    time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+  bail('E-104', '现场急停', 'OFF');
+  AHU.out.coolValve = 0; AHU.out.heatValve = 0; AHU.out.humidValve = 0;
   render(); renderChrome();
 }
 function bindLongPress(el, ms) {
