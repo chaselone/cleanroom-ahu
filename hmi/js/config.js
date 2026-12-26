@@ -432,7 +432,7 @@ const CONFIG_SCHEMA = [
     ]
   },
   {
-    key: 'roles', name: '权限层级', hint: '三级还是两级，决定谁能改参数',
+    key: 'roles', name: '权限层级', hint: '三级还是两级，决定谁能改参数', hot: true,   /* 不改 I/O、不改安全联锁集合，可在运行中调整（需管理员） */
     options: [
       {
         id: 'three', label: '三级（操作 / 工程师 / 管理员）', default: true,

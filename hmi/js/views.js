@@ -558,15 +558,20 @@ const V = {
     const cfg = loadConfig();
     const c = computeConfig(cfg);
 
+    const stopped = AHU.mode === 'OFF';
     const dims = CONFIG_SCHEMA.map((d) => {
-      const cur = optionOf(d.key, cfg[d.key]);
+      const locked = !d.hot && !stopped;
       const chips = d.options.map((o) => {
         const act = o.id === cfg[d.key];
+        if (locked) {
+          return `<button class="cfg-opt locked${act ? ' on' : ''}" disabled title="需停机后调整">${o.label}</button>`;
+        }
         return `<button class="cfg-opt${act ? ' on' : ''}" data-cfg="${d.key}:${o.id}" data-name="${o.label}">
           ${act ? '<i class="cfg-dot"></i>' : ''}${o.label}</button>`;
       }).join('');
+      const lockTag = locked ? '<span class="cfg-lock">需停机</span>' : (d.hot ? '<span class="cfg-free">可在线</span>' : '<span class="cfg-free">停机时可改</span>');
       return `<div class="cfg-row">
-        <div class="cfg-label"><b>${d.name}</b><span>${d.hint}</span></div>
+        <div class="cfg-label"><b>${d.name}${lockTag}</b><span>${d.hint}</span></div>
         <div class="cfg-chips">${chips}</div>
       </div>`;
     }).join('');
@@ -621,6 +626,12 @@ const V = {
         <b>每选一项都会同时改变四件事</b>：需要的点位、启用或取消的联锁、通讯对接方式、施工与调试步骤。
         下面全部按当前选择实时计算，改完可一键复制摘要交给施工单位。
       </div>
+      <div class="cfg-gate ${stopped ? 'ok' : 'lock'}">
+        ${stopped
+          ? '当前机组处于 <b>停机</b>，结构性组态可调整。改完需按下方「变更程序」验证后再投入运行。'
+          : `当前机组处于 <b>${modeName(AHU.mode)}</b>，<b>结构性组态已锁定</b>：冷源、热源、加湿、再热、除湿、风机、通讯、门禁、压差、臭氧一律不可改。<br>
+             原因：组态改的是 I/O 分配与安全联锁集合，运行中改等于在阀门动作过程中抽走保护。只有「权限层级」可在运行中调整（需管理员）。`}
+      </div>
       ${dims}
       ${confCard}
       <div class="cfg-actions">
@@ -661,6 +672,23 @@ const V = {
         <ul class="cfg-list">${commList}</ul>
         <div class="card-hd" style="margin-top:14px"><h2>风险与现场确认</h2></div>
         <ul class="cfg-list risk">${riskList}</ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>组态变更程序</h2><span class="sp">改硬件必须走流程</span></div>
+      <table>
+        <tr><th>步骤</th><th>做什么</th><th>谁</th><th>不做的后果</th></tr>
+        <tr><td>1 提出</td><td>写明改哪一项、为什么改、涉及哪些点位与联锁</td><td>工程师</td><td>改完无人知道保护被取消了</td></tr>
+        <tr><td>2 审批</td><td>凡涉及安全联锁集合变化（臭氧、门禁、防冻、风机故障、消防）需管理员签字</td><td>管理员</td><td>安全链被削弱却没人担责</td></tr>
+        <tr><td>3 停机隔离</td><td>切到停机、确认无消毒/排残、断电挂牌、泄压关阀</td><td>操作员 + 电工</td><td>带电改线、阀门突然动作伤人</td></tr>
+        <tr><td>4 改线与组态</td><td>按本页「施工与调试清单」接线，组态页逐项确认</td><td>仪表/自控</td><td>点位接错，联锁判据取错信号</td></tr>
+        <tr><td>5 变更验证</td><td>逐点核 I/O、逐条测联锁（阀动、风机停、报警、门禁）、空载试运行 2 h</td><td>调试</td><td>上线才发现联锁不动作，只能靠事故发现</td></tr>
+        <tr><td>6 归档</td><td>组态摘要、点表、联锁表、验收单同步更新并签字</td><td>工程师</td><td>下一班看不懂这台机组实际是什么配置</td></tr>
+      </table>
+      <div class="note">
+        <b>运行中可以改什么</b>：设定值（温度/湿度/压差）、季节工况确认、报警确认、运行/值班/停机切换、查看趋势 —— 这些不是组态，是操作。<br>
+        <b>运行中不能改什么</b>：上面表里标「需停机」的全部维度。尤其不能在线把「臭氧消毒」改成无、或把「门禁联锁」改成不联锁 —— 消毒正在跑的时候抽掉门禁锁，就是中毒事故。
       </div>
     </div>
 

@@ -100,6 +100,12 @@ function bindView() {
   document.querySelectorAll('[data-cfg]').forEach((b) => {
     b.onclick = () => {
       const [key, id] = b.dataset.cfg.split(':');
+      /* 双保险：界面已锁定，逻辑层再拦一次 —— 运行中改结构性组态等于抽走安全联锁 */
+      const dim = CONFIG_SCHEMA.find((d) => d.key === key);
+      if (dim && !dim.hot && AHU.mode !== 'OFF') {
+        modal('运行中不能改组态', `当前<b>${modeName(AHU.mode)}</b>，结构性组态已锁定。<br>组态改的是 I/O 分配与安全联锁集合，运行中修改会在阀门动作过程中抽走保护。<br><br>请先切到「停机」并确认无消毒、无排残，再调整。`, '知道了', null);
+        return;
+      }
       const cfg = loadConfig();
       if (cfg[key] === id) return;
       const before = computeConfig(cfg);
