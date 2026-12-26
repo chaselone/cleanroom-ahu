@@ -1,0 +1,473 @@
+/* 视图层：每个函数返回一屏 HTML */
+
+const V = {
+  /* ---------- 1 总览 ---------- */
+  overview() {
+    const p = AHU.pv, s = AHU.sp;
+    const act = activeAlarms();
+    const worst = act.length ? Math.min(...act.map((a) => a.level)) : 0;
+    const tempTone = Math.abs(p.supplyTemp - s.temp) > 2 ? 'warn' : 'ok';
+    const rhTone = Math.abs(p.supplyRH - s.rh) > 8 ? 'warn' : 'ok';
+    const dpTone = p.roomDP < 5 ? 'bad' : p.roomDP < 8 ? 'warn' : 'ok';
+
+    return `
+    <div class="grid g4 four-kpi">
+      <div class="card">${C.kpi('送风温度', p.supplyTemp.toFixed(1), '℃', `设定 ${s.temp} ℃`, tempTone)}</div>
+      <div class="card">${C.kpi('送风湿度', p.supplyRH.toFixed(1), '%RH', `设定 ${s.rh} %RH`, rhTone)}</div>
+      <div class="card">${C.kpi('房间压差', p.roomDP.toFixed(1), 'Pa', `设定 ${s.dp} Pa`, dpTone)}</div>
+      <div class="card">${C.kpi('换气次数', p.ach.toFixed(1), '次/h', `风量 ${p.airflow.toLocaleString()} m³/h`)}</div>
+    </div>
+
+    <div class="grid g-2-1">
+      <div class="card">
+        <div class="card-hd"><h2>机组状态</h2><span class="sp">采样 1 s</span></div>
+        <div class="grid g3 gauges" style="align-items:center">
+          ${C.gauge({ value: p.supplyTemp, min: 10, max: 30, unit: '℃', label: '送风温度', sp: s.temp, size: 128 })}
+          ${C.gauge({ value: p.supplyRH, min: 20, max: 80, unit: '%RH', label: '送风湿度', sp: s.rh, size: 128 })}
+          ${C.gauge({ value: p.roomDP, min: 0, max: 25, unit: 'Pa', label: '房间压差', sp: s.dp, size: 128 })}
+        </div>
+        <table>
+          <tr><th>执行器</th><th>输出</th><th>反馈状态</th></tr>
+          <tr><td>冷冻水阀 TV-101</td><td class="num">${AHU.out.coolValve.toFixed(0)} %</td><td>${C.pill(AHU.out.coolValve > 2 ? '调节中' : '全关', AHU.out.coolValve > 2 ? 'info' : '')}</td></tr>
+          <tr><td>热水阀 TV-102</td><td class="num">${AHU.out.heatValve.toFixed(0)} %</td><td>${C.pill(AHU.out.heatValve > 2 ? '调节中' : '全关', AHU.out.heatValve > 2 ? 'info' : '')}</td></tr>
+          <tr><td>加湿阀 HV-101</td><td class="num">${AHU.out.humidValve.toFixed(0)} %</td><td>${C.pill(AHU.out.humidValve > 2 ? '加湿中' : '关闭', AHU.out.humidValve > 2 ? 'info' : '')}</td></tr>
+          <tr><td>送风机 VFD-101</td><td class="num">${AHU.out.vfd.toFixed(1)} Hz</td><td>${C.pill(AHU.mode === 'RUN' || AHU.mode === 'STANDBY' ? '运行' : '停止', AHU.mode === 'RUN' || AHU.mode === 'STANDBY' ? 'ok' : '')}</td></tr>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="card-hd"><h2>报警</h2><span class="sp">${act.length} 条未消除</span></div>
+        ${act.length === 0
+          ? `<div class="empty">当前无活动报警</div>`
+          : act.slice(0, 4).map((a) => `
+            <div class="alarm-item lv-${a.level}">
+              <div class="alarm-main">
+                <div class="alarm-title">${a.name}</div>
+                <div class="alarm-meta"><span class="alarm-code">${a.code}</span> · ${a.time} · ${lvlName(a.level)}</div>
+              </div>
+            </div>`).join('')}
+        <a href="#/alarms" class="btn ghost" style="margin-top:auto">查看全部报警</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>过滤器</h2><a href="#/filters" class="sp" style="color:var(--cyan)">详情 →</a></div>
+      <div class="grid g3">
+        ${AHU.filters.map((f) => {
+          const pct = Math.min(100, (f.dp / f.alarm) * 100);
+          const tone = pct >= 100 ? 'bad' : pct >= 80 ? 'warn' : 'ok';
+          return `<div>
+            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px">
+              <span>${f.grade} ${f.name}</span>
+              <span class="num" style="color:var(--${tone === 'ok' ? 'ok' : tone === 'warn' ? 'warn' : 'bad'})">${f.dp} / ${f.alarm} Pa</span>
+            </div>
+            ${C.bar(pct, tone)}
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+  },
+
+  /* ---------- 2 机组流程 ---------- */
+  process() {
+    const p = AHU.pv, o = AHU.out;
+    const running = AHU.mode === 'RUN' || AHU.mode === 'STANDBY';
+    const line = running ? '#22d3ee' : '#2a3644';
+    const dim = '#2a3644';
+    const D = 150, DB = 210;                  // 风管上下沿
+
+    // 小工具
+    const tag  = (x, y, t) => `<text x="${x}" y="${y}" text-anchor="middle" class="pid-tag">${t}</text>`;
+    const name = (x, y, t) => `<text x="${x}" y="${y}" text-anchor="middle" class="pid-name">${t}</text>`;
+    const val  = (x, y, t, c) => `<text x="${x}" y="${y}" text-anchor="middle" class="pid-val"${c ? ` fill="${c}"` : ''}>${t}</text>`;
+    const arrow = (x) => `<path d="M ${x} ${D + 22} l 9 8 l -9 8 z" fill="${running ? '#22d3ee' : '#3b4b5e'}"/>`;
+
+    // 风阀：管内竖直挡板，按开度填充
+    const damper = (x, w, pct, t, nm) => {
+      const h = (DB - D - 12) * Math.min(100, Math.max(0, pct)) / 100;
+      return `<g>
+        <rect x="${x}" y="${D + 6}" width="${w}" height="${DB - D - 12}" fill="#0f151d" stroke="${dim}"/>
+        <rect x="${x + 2}" y="${DB - 6 - h}" width="${w - 4}" height="${h}" fill="#22d3ee" opacity=".55"/>
+        ${tag(x + w / 2, D - 10, t)}${val(x + w / 2, DB + 18, Math.round(pct) + '%')}${name(x + w / 2, DB + 32, nm)}
+      </g>`;
+    };
+
+    // 过滤器：竖向折线
+    const filter = (x, w, t, dp, alert) => {
+      const bars = Math.floor(w / 12);
+      let g = `<rect x="${x}" y="${D}" width="${w}" height="${DB - D}" fill="#0f151d" stroke="${dim}"/>`;
+      for (let i = 0; i < bars; i++) {
+        const bx = x + 8 + i * 12;
+        g += `<line x1="${bx}" y1="${D + 8}" x2="${bx}" y2="${DB - 8}" stroke="#3b4b5e" stroke-width="2"/>`;
+      }
+      return `<g>${g}${tag(x + w / 2, D - 10, t)}${val(x + w / 2, DB + 18, dp + ' Pa', alert ? '#f87171' : '')}</g>`;
+    };
+
+    // 盘管：下方带水路
+    const coil = (x, w, t, nm, pct, tone) => {
+      const c = tone === 'cool' ? '#0e7490' : '#8a5a10';
+      let g = `<rect x="${x}" y="${D}" width="${w}" height="${DB - D}" fill="${tone === 'cool' ? '#0b1a22' : '#1c1408'}" stroke="${c}"/>`;
+      for (let i = 0; i < 4; i++) {
+        const yy = D + 10 + i * ((DB - D - 20) / 3);
+        g += tone === 'cool'
+          ? `<line x1="${x + 6}" y1="${yy}" x2="${x + w - 6}" y2="${yy}" stroke="${c}" stroke-width="2"/>`
+          : `<path d="M ${x + 8} ${yy} q 6 6 0 12 q -6 6 0 12" stroke="${c}" stroke-width="2" fill="none"/>`;
+      }
+      const cx = x + w / 2;
+      return `<g>${g}
+        ${tag(cx, D - 10, t)}
+        <line x1="${cx}" y1="${DB}" x2="${cx}" y2="252" stroke="${c}" stroke-width="2"/>
+        <rect x="${cx - 17}" y="252" width="34" height="26" rx="4" fill="#0f151d" stroke="${c}"/>
+        <rect x="${cx - 14}" y="${278 - 22 * pct / 100}" width="28" height="${22 * pct / 100}" fill="#22d3ee" opacity=".5"/>
+        ${val(cx, 294, Math.round(pct) + '%')}${name(cx, 308, nm)}
+      </g>`;
+    };
+
+    return `
+    <div class="card" style="padding:10px">
+      <div class="card-hd" style="padding:0 6px 8px">
+        <h2>机组流程 AHU-01</h2>
+        <span class="sp">${C.pill(modeName(AHU.mode), AHU.mode === 'RUN' ? 'ok' : AHU.mode === 'FAULT' ? 'bad' : AHU.mode === 'STANDBY' ? 'info' : '')}</span>
+      </div>
+      <div class="pid-wrap">
+        <svg viewBox="0 0 1000 400" preserveAspectRatio="xMidYMid meet">
+          <!-- 主风管 -->
+          <rect x="60" y="${D}" width="900" height="${DB - D}" fill="#0d141c" stroke="${line}" stroke-width="1.5"/>
+
+          <!-- 新风入口 -->
+          <path d="M 30 ${D + 30} l 26 0" stroke="${line}" stroke-width="2"/>
+          <path d="M 56 ${D + 22} l 10 8 l -10 8 z" fill="${running ? '#22d3ee' : '#3b4b5e'}"/>
+          <text x="10" y="${D + 12}" class="pid-name">新风</text>
+          <text x="10" y="${D + 58}" class="pid-name">${(p.airflow * 0.28 | 0).toLocaleString()}</text>
+
+          <!-- 新风阀 -->
+          ${damper(72, 22, o.freshDamper, 'FV-101', '新风阀')}
+
+          <!-- 混风点 -->
+          <circle cx="180" cy="${D + 30}" r="4" fill="${line}"/>
+
+          <!-- 初效 -->
+          ${filter(196, 40, '初效 G4', AHU.filters[0].dp, AHU.filters[0].dp > AHU.filters[0].alarm)}
+
+          <!-- 表冷 -->
+          ${coil(262, 60, '表冷 TV-101', '冷冻水', o.coolValve, 'cool')}
+
+          <!-- 加热 -->
+          ${coil(348, 60, '加热 TV-102', '热水', o.heatValve, 'heat')}
+
+          <!-- 加湿 -->
+          <g>
+            <rect x="434" y="${D}" width="40" height="${DB - D}" fill="#101a1a" stroke="${dim}"/>
+            <line x1="446" y1="${D}" x2="446" y2="${D + 18}" stroke="#7d8b9c" stroke-width="2"/>
+            <line x1="462" y1="${D}" x2="462" y2="${D + 18}" stroke="#7d8b9c" stroke-width="2"/>
+            <path d="M 446 ${D + 18} L 446 ${DB - 8} M 454 ${D + 18} L 454 ${DB - 14} M 462 ${D + 18} L 462 ${DB - 10}"
+                  stroke="#22d3ee" stroke-width="2" opacity="${0.15 + o.humidValve / 130}"/>
+            ${tag(454, D - 10, 'HV-101')}
+            ${val(454, DB + 18, Math.round(o.humidValve) + '%')}
+            ${name(454, DB + 32, '干蒸汽')}
+          </g>
+
+          <!-- 送风机 -->
+          <g class="${running ? '' : 'fan-off'}">
+            <circle cx="560" cy="${D + 30}" r="30" fill="#0f151d" stroke="${running ? '#22d3ee' : dim}" stroke-width="1.5"/>
+            <g class="fan-blades">
+              <path d="M 560 ${D + 30} L 560 ${D + 8} A 22 22 0 0 1 575 ${D + 14} Z" fill="${running ? '#22d3ee' : '#3b4b5e'}" opacity=".85"/>
+              <path d="M 560 ${D + 30} L 582 ${D + 30} A 22 22 0 0 1 576 ${D + 45} Z" fill="${running ? '#22d3ee' : '#3b4b5e'}" opacity=".85"/>
+              <path d="M 560 ${D + 30} L 560 ${D + 52} A 22 22 0 0 1 545 ${D + 46} Z" fill="${running ? '#22d3ee' : '#3b4b5e'}" opacity=".85"/>
+              <path d="M 560 ${D + 30} L 538 ${D + 30} A 22 22 0 0 1 544 ${D + 15} Z" fill="${running ? '#22d3ee' : '#3b4b5e'}" opacity=".85"/>
+            </g>
+            <circle cx="560" cy="${D + 30}" r="4" fill="${running ? '#22d3ee' : '#3b4b5e'}"/>
+          </g>
+          ${tag(560, D - 10, 'VFD-101 送风机')}
+          ${val(560, DB + 18, o.vfd.toFixed(1) + ' Hz')}
+          ${name(560, DB + 32, p.airflow.toLocaleString() + ' m³/h · ' + p.staticP + ' Pa')}
+
+          <!-- 中效 -->
+          ${filter(626, 40, '中效 F8', AHU.filters[1].dp, AHU.filters[1].dp > AHU.filters[1].alarm)}
+
+          <!-- 高效 -->
+          ${filter(700, 40, '高效 H13', AHU.filters[2].dp, AHU.filters[2].dp > AHU.filters[2].alarm)}
+
+          <!-- 洁净区 -->
+          <g>
+            <rect x="772" y="${D - 30}" width="180" height="140" rx="6" fill="#0b1a22" stroke="#22d3ee" stroke-dasharray="5 4"/>
+            ${tag(862, D - 10, 'ISO 7 洁净区')}
+            ${val(862, D + 16, p.roomTemp.toFixed(1) + ' ℃ · ' + p.roomRH.toFixed(0) + ' %RH')}
+            ${val(862, D + 40, '+' + p.roomDP.toFixed(1) + ' Pa', p.roomDP < 5 ? '#f87171' : '#34d399')}
+            ${name(862, D + 62, p.ach.toFixed(1) + ' 次/h · 200 m²')}
+          </g>
+
+          <!-- 回风管 -->
+          <path d="M 880 ${D + 110} L 880 372 L 180 372 L 180 ${DB}" fill="none" stroke="${line}" stroke-width="1.5"/>
+          ${name(760, 364, '回风 ' + (p.airflow * 0.72 | 0).toLocaleString() + ' m³/h')}
+          <g>
+            <rect x="286" y="358" width="34" height="28" rx="3" fill="#0f151d" stroke="${dim}"/>
+            <rect x="289" y="${384 - 24 * (100 - o.freshDamper) / 100}" width="28" height="${24 * (100 - o.freshDamper) / 100}" fill="#22d3ee" opacity=".45"/>
+            ${tag(303, 352, 'FV-102')}${val(303, 400, Math.round(100 - o.freshDamper) + '%')}
+          </g>
+
+          <!-- 排风支管 -->
+          <path d="M 640 372 L 640 392" stroke="${dim}" stroke-width="1.5" stroke-dasharray="4 4"/>
+          ${name(700, 396, '排风 FV-103（选配）')}
+
+          <!-- 流向箭头 -->
+          ${[130, 246, 336, 422, 500, 612, 680, 754].map(arrow).join('')}
+        </svg>
+      </div>
+      <div class="note" style="padding:6px 8px 0">
+        阀门填充高度即开度，风机叶片转动即运行。点位详情与手动强制入口在下一步固件联调时接上。
+      </div>
+    </div>
+
+    <div class="grid g4">
+      <div class="card">${C.kpi('送风温度', p.supplyTemp.toFixed(1), '℃', 'TT-101 · 设定 ' + AHU.sp.temp)}</div>
+      <div class="card">${C.kpi('送风湿度', p.supplyRH.toFixed(1), '%RH', 'HT-101 · 设定 ' + AHU.sp.rh)}</div>
+      <div class="card">${C.kpi('盘管后温度', p.coilTemp.toFixed(1), '℃', 'SPT-101 · 防冻 ≤2 ℃ 动作')}</div>
+      <div class="card">${C.kpi('送风静压', p.staticP, 'Pa', 'PT-101')}</div>
+    </div>`;
+  },
+
+  /* ---------- 3 温湿度 ---------- */
+  climate() {
+    const p = AHU.pv, s = AHU.sp;
+    return `
+    <div class="grid g2">
+      <div class="card">
+        <div class="card-hd"><h2>送风温度趋势</h2><span class="sp">最近 2 分钟</span></div>
+        <canvas id="c-temp" style="width:100%;height:170px"></canvas>
+        <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--dim)">
+          <span>当前 <b style="color:var(--cyan)">${p.supplyTemp.toFixed(1)} ℃</b></span>
+          <span>设定 ${s.temp} ℃</span>
+          <span>回风 ${p.returnTemp.toFixed(1)} ℃</span>
+          <span>房间 ${p.roomTemp.toFixed(1)} ℃</span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-hd"><h2>送风湿度趋势</h2><span class="sp">最近 2 分钟</span></div>
+        <canvas id="c-rh" style="width:100%;height:170px"></canvas>
+        <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--dim)">
+          <span>当前 <b style="color:var(--violet)">${p.supplyRH.toFixed(1)} %RH</b></span>
+          <span>设定 ${s.rh} %RH</span>
+          <span>回风 ${p.returnRH.toFixed(1)} %RH</span>
+          <span>房间 ${p.roomRH.toFixed(1)} %RH</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid g2">
+      <div class="card">
+        <div class="card-hd"><h2>温度回路 TIC-101</h2><span class="sp">采样 1 s</span></div>
+        <table>
+          <tr><th>项</th><th>值</th></tr>
+          <tr><td>设定值 SP</td><td class="num">${s.temp} ℃</td></tr>
+          <tr><td>测量值 PV</td><td class="num">${p.supplyTemp.toFixed(2)} ℃</td></tr>
+          <tr><td>偏差 e</td><td class="num">${(p.supplyTemp - s.temp).toFixed(2)} ℃</td></tr>
+          <tr><td>比例 Kp / 积分 Ti / 微分 Td</td><td class="num">3.0 / 120 s / 20 s</td></tr>
+          <tr><td>当前输出</td><td class="num">表冷 ${AHU.out.coolValve.toFixed(0)} % / 加热 ${AHU.out.heatValve.toFixed(0)} %</td></tr>
+          <tr><td>死区</td><td class="num">±0.8 ℃（双阀互斥）</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <div class="card-hd"><h2>湿度回路 HIC-101</h2><span class="sp">采样 1 s</span></div>
+        <table>
+          <tr><th>项</th><th>值</th></tr>
+          <tr><td>设定值 SP</td><td class="num">${s.rh} %RH</td></tr>
+          <tr><td>测量值 PV</td><td class="num">${p.supplyRH.toFixed(1)} %RH</td></tr>
+          <tr><td>偏差 e</td><td class="num">${(p.supplyRH - s.rh).toFixed(1)} %RH</td></tr>
+          <tr><td>加湿阀输出</td><td class="num">${AHU.out.humidValve.toFixed(0)} %</td></tr>
+          <tr><td>除湿方式</td><td>表冷降温至露点以下</td></tr>
+          <tr><td>互锁</td><td>风机停 或 加热 &gt;90 % → 加湿关闭</td></tr>
+        </table>
+      </div>
+    </div>`;
+  },
+
+  /* ---------- 4 风量与压差 ---------- */
+  airflow() {
+    const p = AHU.pv, s = AHU.sp, o = AHU.out;
+    const achPct = Math.min(100, (p.ach / 35) * 100);
+    const dpPct = Math.max(0, Math.min(100, (p.roomDP / 20) * 100));
+    return `
+    <div class="grid g4">
+      <div class="card">${C.kpi('送风量', p.airflow.toLocaleString(), 'm³/h', '额定 18000')}</div>
+      <div class="card">${C.kpi('换气次数', p.ach.toFixed(1), '次/h', '设计 ≥25', p.ach < 25 ? 'bad' : 'ok')}</div>
+      <div class="card">${C.kpi('房间压差', p.roomDP.toFixed(1), 'Pa', `设定 +${s.dp} Pa`, p.roomDP < 5 ? 'bad' : 'ok')}</div>
+      <div class="card">${C.kpi('送风静压', p.staticP, 'Pa', 'PT-101')}</div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>房间压差趋势</h2><span class="sp">PDIC-101 · 设定 +${s.dp} Pa</span></div>
+      <canvas id="c-dp" style="width:100%;height:170px"></canvas>
+    </div>
+
+    <div class="grid g2">
+      <div class="card">
+        <div class="card-hd"><h2>压差控制说明</h2></div>
+        <table>
+          <tr><th>执行器</th><th>作用</th><th>范围</th></tr>
+          <tr><td>送风机变频</td><td>主控（|偏差| &gt; 3 Pa）</td><td class="num">25~50 Hz</td></tr>
+          <tr><td>新风阀 FV-101</td><td>辅控（|偏差| ≤ 3 Pa）</td><td class="num">0~100 %</td></tr>
+          <tr><td>当前频率</td><td>—</td><td class="num">${o.vfd.toFixed(1)} Hz</td></tr>
+          <tr><td>当前新风阀</td><td>—</td><td class="num">${o.freshDamper.toFixed(0)} %</td></tr>
+        </table>
+        <div class="note">洁净度优先：压差低于 5 Pa 时，温度回路输出限幅收紧，先稳住正压。</div>
+      </div>
+      <div class="card">
+        <div class="card-hd"><h2>风量分配</h2></div>
+        <div style="display:flex;flex-direction:column;gap:14px;padding-top:6px">
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px"><span>新风</span><span class="num">${(p.airflow * 0.28 | 0).toLocaleString()} m³/h</span></div>
+            ${C.bar(28)}
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px"><span>回风</span><span class="num">${(p.airflow * 0.72 | 0).toLocaleString()} m³/h</span></div>
+            ${C.bar(72)}
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px"><span>换气次数</span><span class="num">${p.ach.toFixed(1)} / 25 次每时</span></div>
+            ${C.bar(achPct, p.ach < 25 ? 'bad' : 'ok')}
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px"><span>压差</span><span class="num">+${p.roomDP.toFixed(1)} / +${s.dp} Pa</span></div>
+            ${C.bar(dpPct, p.roomDP < 5 ? 'bad' : p.roomDP < 8 ? 'warn' : 'ok')}
+          </div>
+        </div>
+      </div>
+    </div>`;
+  },
+
+  /* ---------- 5 过滤器 ---------- */
+  filters() {
+    return `
+    <div class="grid g3">
+      ${AHU.filters.map((f) => {
+        const pct = Math.min(100, (f.dp / f.alarm) * 100);
+        const tone = pct >= 100 ? 'bad' : pct >= 80 ? 'warn' : 'ok';
+        const lifePct = Math.round((1 - f.life) * 100);
+        return `<div class="card">
+          <div class="card-hd"><h2>${f.grade} ${f.name}</h2>${C.pill(pct >= 100 ? '需更换' : pct >= 80 ? '接近阈值' : '正常', tone === 'ok' ? 'ok' : tone === 'warn' ? 'warn' : 'bad')}</div>
+          <div class="kpi"><div class="val">${f.dp}<span class="unit">Pa</span></div>
+            <div class="sub">报警阈值 ${f.alarm} Pa · 初装 ${f.init} Pa</div></div>
+          ${C.bar(pct, tone)}
+          <div style="font-size:12px;color:var(--dim);display:flex;justify-content:space-between">
+            <span>剩余寿命</span><span class="num">${lifePct} %</span>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>更换记录</h2><span class="sp">最近 3 次</span></div>
+      <table>
+        <tr><th>日期</th><th>过滤器</th><th>初装压差</th><th>更换原因</th></tr>
+        <tr><td class="num">2026-11-02</td><td>中效 F8</td><td class="num">118 Pa</td><td>定期更换（6 个月）</td></tr>
+        <tr><td class="num">2026-09-18</td><td>初效 G4</td><td class="num">62 Pa</td><td>压差 156 Pa 超阈值</td></tr>
+        <tr><td class="num">2026-05-06</td><td>高效 H13</td><td class="num">220 Pa</td><td>年度更换</td></tr>
+      </table>
+      <div class="note">压差只增不减，一旦回落说明滤料破损或密封失效，应立即查漏，不是「变好了」。</div>
+    </div>`;
+  },
+
+  /* ---------- 6 报警 ---------- */
+  alarms() {
+    const act = activeAlarms();
+    const hist = AHU.alarms.filter((a) => !a.active);
+    const item = (a) => `
+      <div class="alarm-item lv-${a.level} ${a.acked ? 'acked' : ''}">
+        <div class="alarm-main">
+          <div class="alarm-title">${a.name}</div>
+          <div class="alarm-meta"><span class="alarm-code">${a.code}</span> · ${a.time} · ${lvlName(a.level)}${a.acked ? ' · 已确认' : ''}</div>
+        </div>
+        ${a.active && !a.acked ? `<button class="btn ghost" style="height:44px;min-height:44px;padding:0 14px" data-ack="${a.code}">确认</button>` : ''}
+      </div>`;
+
+    return `
+    <div class="grid g4 four-kpi">
+      <div class="card">${C.kpi('紧急', act.filter((a) => a.level === 1).length, '条', '停机并声光')}</div>
+      <div class="card">${C.kpi('重要', act.filter((a) => a.level === 2).length, '条', '声光 + 置顶')}</div>
+      <div class="card">${C.kpi('一般', act.filter((a) => a.level === 3).length, '条', '列表提示')}</div>
+      <div class="card">${C.kpi('历史', hist.length, '条', '本机存 1000 条')}</div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>活动报警</h2><span class="sp">未消除前不能清零</span></div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        ${act.length ? act.map(item).join('') : '<div class="empty">当前无活动报警</div>'}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>历史记录</h2><span class="sp">按时间倒序</span></div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        ${hist.length ? hist.map(item).join('') : '<div class="empty">暂无历史</div>'}
+      </div>
+    </div>`;
+  },
+
+  /* ---------- 7 参数设置 ---------- */
+  settings() {
+    const row = (label, key, val, unit, range, perm) => `
+      <tr>
+        <td>${label}</td>
+        <td class="num">${val} ${unit}</td>
+        <td class="num" style="color:var(--dim-2)">${range}</td>
+        <td>${C.pill(perm, perm === '操作员' ? 'info' : 'warn')}</td>
+        <td><button class="btn ghost" style="height:34px;min-height:34px;padding:0 12px" data-edit="${key}" data-label="${label}" data-unit="${unit}">修改</button></td>
+      </tr>`;
+
+    return `
+    <div class="card">
+      <div class="card-hd"><h2>运行模式</h2><span class="sp">当前 ${modeName(AHU.mode)}</span></div>
+      <div class="btn-row">
+        <button class="btn ${AHU.mode === 'RUN' ? 'primary' : ''}" data-mode="RUN">运行</button>
+        <button class="btn ${AHU.mode === 'STANDBY' ? 'primary' : ''}" data-mode="STANDBY">值班</button>
+        <button class="btn ${AHU.mode === 'OFF' ? 'primary' : ''}" data-mode="OFF">停止</button>
+        <button class="btn danger" data-mode="SANITIZE">消毒（需二次确认）</button>
+      </div>
+      <div class="note">
+        运行 → 停止：先关加湿与冷热阀，延时 30 s 吹扫后停风机。停止 → 运行：先开新风阀，延时 10 s 启风机。
+        防冻开关断开时禁止启动。
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>设定值</h2><span class="sp">改动立即生效并记入操作日志</span></div>
+      <table>
+        <tr><th>参数</th><th>当前</th><th>可调范围</th><th>权限</th><th></th></tr>
+        ${row('送风温度设定', 'temp', AHU.sp.temp, '℃', '16~26', '操作员')}
+        ${row('送风湿度设定', 'rh', AHU.sp.rh, '%RH', '30~70', '操作员')}
+        ${row('房间压差设定', 'dp', AHU.sp.dp, 'Pa', '5~20', '操作员')}
+        ${row('值班频率', 'vfdStandby', AHU.sp.vfdStandby, 'Hz', '20~35', '工程师')}
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>PID 与阈值</h2><span class="sp">工程师权限</span></div>
+      <table>
+        <tr><th>参数</th><th>值</th><th>说明</th></tr>
+        <tr><td>温度 Kp / Ti / Td</td><td class="num">3.0 / 120 s / 20 s</td><td>双阀互斥，死区 ±0.8 ℃</td></tr>
+        <tr><td>压差 Kp / Ti</td><td class="num">2.0 / 60 s</td><td>变频为主、新风阀为辅</td></tr>
+        <tr><td>过滤报警阈值</td><td class="num">150 / 300 / 450 Pa</td><td>初效 / 中效 / 高效</td></tr>
+        <tr><td>防冻动作值</td><td class="num">2 ℃</td><td>低于即停机保护</td></tr>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>权限</h2></div>
+      <table>
+        <tr><th>角色</th><th>能做</th></tr>
+        <tr><td>操作员</td><td>切模式、改温度/湿度/压差设定、确认报警</td></tr>
+        <tr><td>工程师</td><td>上面全部 + PID、阈值、手动强制点位</td></tr>
+        <tr><td>查看</td><td>只看，不能操作</td></tr>
+      </table>
+      <div class="note">手动强制 15 分钟无操作自动退回自动，防止遗留强制导致事故。</div>
+    </div>`;
+  }
+};
+
+function modeName(m) {
+  return { RUN: '运行', STANDBY: '值班', OFF: '停止', SANITIZE: '消毒', FAULT: '故障' }[m] || m;
+}
+function lvlName(l) {
+  return { 1: '紧急', 2: '重要', 3: '一般' }[l] || '—';
+}

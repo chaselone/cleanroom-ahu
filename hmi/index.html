@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>洁净机组 HMI · AHU-01</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">CA</div>
+    <div class="brand-txt">
+      <strong>AHU-01 洁净空调机组</strong>
+      <span>ISO 7 主区 / 局部 ISO 5 · 18000 m³/h</span>
+    </div>
+  </div>
+
+  <div class="run-state" id="run-state">
+    <span class="dot"></span><span class="state-txt">运行</span>
+  </div>
+
+  <div class="top-right">
+    <div class="clock" id="clock">--:--:--</div>
+    <div class="user">工程师 · 张三</div>
+  </div>
+</header>
+
+<div class="alarm-strip" id="alarm-strip" hidden></div>
+
+<div class="layout">
+  <nav class="sidenav" id="sidenav">
+    <a href="#/overview" class="nav-item">总览</a>
+    <a href="#/process"  class="nav-item">机组流程</a>
+    <a href="#/climate"  class="nav-item">温湿度</a>
+    <a href="#/airflow"  class="nav-item">风量与压差</a>
+    <a href="#/filters"  class="nav-item">过滤器</a>
+    <a href="#/alarms"   class="nav-item">报警<span class="badge" id="nav-badge">0</span></a>
+    <a href="#/settings" class="nav-item">参数设置</a>
+  </nav>
+
+  <main class="view" id="view"></main>
+</div>
+
+<footer class="statusbar">
+  <span class="ok"><i></i>本地控制 · 正常</span>
+  <span>BMS 通讯：已连接</span>
+  <span>采样 1 s</span>
+  <span class="ver">v0.1 草案 · 界面待确认</span>
+</footer>
+
+<script src="js/data.js"></script>
+<script src="js/components.js"></script>
+<script src="js/views.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
