@@ -43,9 +43,9 @@ const V = {
           <a href="#/overview" data-jump="#jump-cfg" class="jump">组态↓</a></span>
       </div>
       <div class="master-row">
-        <button class="btn big mode run ${AHU.mode === 'RUN' ? 'on' : ''}" data-mode="RUN" ${AHU.mode === 'RUN' ? 'disabled' : ''}>启动</button>
-        <button class="btn big mode standby ${AHU.mode === 'STANDBY' ? 'on' : ''}" data-mode="STANDBY" ${AHU.mode === 'STANDBY' ? 'disabled' : ''}>值班</button>
-        <button class="btn big mode stop ${AHU.mode === 'OFF' ? 'on' : ''}" data-mode="OFF" ${AHU.mode === 'OFF' ? 'disabled' : ''}>停止</button>
+        <button class="btn big mode run ${AHU.mode !== 'RUN' ? 'on' : ''}" data-mode="RUN" ${AHU.mode === 'RUN' ? 'disabled' : ''}>启动</button>
+        <button class="btn big mode standby" data-mode="STANDBY" ${AHU.mode === 'STANDBY' ? 'disabled' : ''}>值班</button>
+        <button class="btn big mode stop ${AHU.mode === 'RUN' ? 'on' : ''}" data-mode="OFF" ${AHU.mode === 'OFF' ? 'disabled' : ''}>停止</button>
         <button class="btn big ozone ${V.has('ozone', 'yes') ? 'ready' : ''} ${AHU.mode === 'SANITIZE' ? 'on' : ''}" data-mode="SANITIZE" ${V.has('ozone', 'yes') ? '' : 'disabled'}>臭氧消毒${V.has('ozone', 'yes') ? '' : ' · 未装配'}</button>
         <button class="btn big danger" data-estop>急停</button>
       </div>
