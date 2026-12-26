@@ -8,7 +8,7 @@ const V = {
     const worst = act.length ? Math.min(...act.map((a) => a.level)) : 0;
     const tempTone = Math.abs(p.supplyTemp - s.temp) > 2 ? 'warn' : 'ok';
     const rhTone = Math.abs(p.supplyRH - s.rh) > 8 ? 'warn' : 'ok';
-    const dpTone = p.roomDP < 5 ? 'bad' : p.roomDP < 8 ? 'warn' : 'ok';
+    const dpTone = p.roomDP < 0 ? 'bad' : p.roomDP < 5 ? 'bad' : p.roomDP < 8 ? 'warn' : 'ok';
 
     return `
     <div class="grid g4 four-kpi">
@@ -24,10 +24,10 @@ const V = {
         <div class="grid g3 gauges" style="align-items:center">
           ${C.gauge({ value: p.supplyTemp, min: 10, max: 30, unit: '℃', label: '送风温度', sp: s.temp, size: 128 })}
           ${C.gauge({ value: p.supplyRH, min: 20, max: 80, unit: '%RH', label: '送风湿度', sp: s.rh, size: 128 })}
-          ${C.gauge({ value: p.roomDP, min: 0, max: 25, unit: 'Pa', label: '房间压差', sp: s.dp, size: 128 })}
+          ${C.gauge({ value: p.roomDP, min: -20, max: 40, unit: 'Pa', label: p.roomDP < 0 ? '房间压差·负压' : '房间压差', sp: s.dp, size: 128 })}
         </div>
         <table>
-          <tr><th>执行器</th><th>输出</th><th>反馈状态</th></tr>
+          <tr><th>执行器</th><th>输出</th><th>指令状态</th></tr>
           <tr><td>冷冻水阀 TV-101</td><td class="num">${AHU.out.coolValve.toFixed(0)} %</td><td>${C.pill(AHU.out.coolValve > 2 ? '调节中' : '全关', AHU.out.coolValve > 2 ? 'info' : '')}</td></tr>
           <tr><td>热水阀 TV-102</td><td class="num">${AHU.out.heatValve.toFixed(0)} %</td><td>${C.pill(AHU.out.heatValve > 2 ? '调节中' : '全关', AHU.out.heatValve > 2 ? 'info' : '')}</td></tr>
           <tr><td>加湿阀 HV-101</td><td class="num">${AHU.out.humidValve.toFixed(0)} %</td><td>${C.pill(AHU.out.humidValve > 2 ? '加湿中' : '关闭', AHU.out.humidValve > 2 ? 'info' : '')}</td></tr>
@@ -41,7 +41,7 @@ const V = {
         <div class="card-hd"><h2>报警</h2><span class="sp">${act.length} 条未消除</span></div>
         ${act.length === 0
           ? `<div class="empty">当前无活动报警</div>`
-          : act.slice(0, 4).map((a) => `
+          : act.slice().sort((a, b) => a.level - b.level || a.time.localeCompare(b.time)).slice(0, 4).map((a) => `
             <div class="alarm-item lv-${a.level}">
               <div class="alarm-main">
                 <div class="alarm-title">${a.name}</div>
@@ -283,7 +283,7 @@ const V = {
           <tr><td>偏差 e</td><td class="num">${(p.supplyRH - s.rh).toFixed(1)} %RH</td></tr>
           <tr><td>加湿阀输出</td><td class="num">${AHU.out.humidValve.toFixed(0)} %</td></tr>
           <tr><td>除湿方式</td><td>表冷降温至露点以下</td></tr>
-          <tr><td>互锁</td><td>风机停 或 加热 &gt;90 % → 加湿关闭</td></tr>
+          <tr><td>互锁</td><td>风机停 或 加热 &gt;70 % 或 除湿工况 → 加湿关闭</td></tr>
         </table>
       </div>
     </div>`;
@@ -293,7 +293,7 @@ const V = {
   airflow() {
     const p = AHU.pv, s = AHU.sp, o = AHU.out;
     const achPct = Math.min(100, (p.ach / 35) * 100);
-    const dpPct = Math.max(0, Math.min(100, (p.roomDP / 20) * 100));
+    const dpPct = Math.max(0, Math.min(100, ((p.roomDP + 20) / 60) * 100));
     return `
     <div class="grid g4">
       <div class="card">${C.kpi('送风量', p.airflow.toLocaleString(), 'm³/h', '额定 18000')}</div>
@@ -422,7 +422,7 @@ const V = {
         <td class="num">${val} ${unit}</td>
         <td class="num" style="color:var(--dim-2)">${range}</td>
         <td>${C.pill(perm, perm === '操作员' ? 'info' : 'warn')}</td>
-        <td><button class="btn ghost" style="height:34px;min-height:34px;padding:0 12px" data-edit="${key}" data-label="${label}" data-unit="${unit}">修改</button></td>
+        <td><button class="btn ghost" style="height:44px;min-height:44px;padding:0 14px" data-edit="${key}" data-label="${label}" data-unit="${unit}">修改</button></td>
       </tr>`;
 
     return `

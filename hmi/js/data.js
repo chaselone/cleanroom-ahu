@@ -11,12 +11,13 @@ const AHU = {
     returnTemp: 26.1, returnRH: 56.4,
     roomTemp: 22.4, roomRH: 51.8,
     roomDP: 10.6, staticP: 618, airflow: 17840, ach: 29.7,
-    coilTemp: 12.5
+    coilTemp: 12.5,
+    ozonePpm: 0.0
   },
 
   out: { coolValve: 41, heatValve: 0, humidValve: 16, vfd: 43.0, freshDamper: 34, returnDamper: 66, exhaustDamper: 18 },
 
-  ozone: { on: false, remain: 0 },          // 臭氧消毒：运行中 / 剩余分钟
+  ozone: { on: false, remain: 0, phase: 'idle' },  // phase: idle | sanitize | purge；remain 单位秒
   dehumid: false,                            // 当前是否处于除湿+再热工况
 
   filters: [
@@ -51,6 +52,13 @@ const AHU = {
 /* 一个采样周期（1 s）的推演
    这块是假数据，但动力学按真机逻辑走：
    温度靠阀门调节、压差靠变频、过滤器压差只增不减 */
+/* 含湿量 g/kg（Magnus 式估算），除湿工况用它做被控量，不再用送风相对湿度 */
+function humidityRatio(t, rh) {
+  const psat = 610.94 * Math.exp(17.625 * t / (t + 243.04));
+  const pv = (rh / 100) * psat;
+  return (0.622 * pv / (101325 - pv)) * 1000;
+}
+
 function tickAHU() {
   const pv = AHU.pv, out = AHU.out, sp = AHU.sp;
   const running = AHU.mode === 'RUN';
@@ -66,8 +74,16 @@ function tickAHU() {
 
   /* --- 温度 / 除湿 --- */
   const dt = pv.supplyTemp - sp.temp;
-  const needDehum = running && pv.supplyRH > sp.rh + 2;   // 湿度超上限 2 %RH 触发除湿
-  AHU.dehumid = needDehum;
+  /* 除湿被控量 = 回风含湿量（目标 8.3 g/kg，对应 22 ℃/50 %RH），带 0.5/0.2 死区
+     用送风 RH 做判据是正反馈：气温降低时 RH 反而升高 */
+  const dRet = humidityRatio(pv.returnTemp, pv.returnRH);
+  if (running) {
+    if (dRet > 8.8) AHU.dehumid = true;
+    else if (dRet < 8.5) AHU.dehumid = false;
+  } else {
+    AHU.dehumid = false;
+  }
+  const needDehum = AHU.dehumid;
 
   if (running) {
     if (needDehum) {
@@ -113,26 +129,55 @@ function tickAHU() {
   pv.coilTemp = +(pv.supplyTemp - 7.5).toFixed(1);
 
   /* --- 压差：回风阀主控，排风阀辅控 --- */
+  /* e > 0 表示压差偏低、需要升压：回风阀【关小】→ 回风减少 → 正压回升
+     排风阀方向相反，且只在 |e| > 3 Pa 时动作，避免两阀互相追 */
   const dpErr = sp.dp - pv.roomDP;
+  const dz = dpErr > 3 ? dpErr - 3 : (dpErr < -3 ? dpErr + 3 : 0);
   if (running) {
-    out.returnDamper = Math.max(20, Math.min(95, out.returnDamper + dpErr * 2.2));
-    out.exhaustDamper = Math.max(5, Math.min(60, out.exhaustDamper + dpErr * 0.8));
+    out.returnDamper = Math.max(20, Math.min(95, out.returnDamper - dpErr * 2.2));
+    out.exhaustDamper = Math.max(5, Math.min(60, out.exhaustDamper - dz * 0.8));
   } else if (standby) {
-    out.returnDamper = Math.max(20, Math.min(95, out.returnDamper + (sp.dp * 0.5 - pv.roomDP) * 2.0));
+    out.returnDamper = Math.max(20, Math.min(95, out.returnDamper - (sp.dp * 0.5 - pv.roomDP) * 2.0));
   }
   pv.roomDP = +(pv.roomDP + dpErr * 0.05 + (Math.random() - 0.5) * 0.1).toFixed(1);
 
-  /* --- 臭氧消毒 --- */
+  /* --- 臭氧消毒 60 min → 自动进排残 30 min → 浓度达标回值班 --- */
+  const purging = AHU.mode === 'PURGE';
   if (sanitize) {
     out.freshDamper = Math.max(0, out.freshDamper - 6);
     out.returnDamper = Math.max(0, out.returnDamper - 6);
     out.exhaustDamper = 0;
     AHU.ozone.on = true;
-    AHU.ozone.remain = AHU.ozone.remain || 60;
+    if (AHU.ozone.phase !== 'sanitize') { AHU.ozone.phase = 'sanitize'; AHU.ozone.remain = 60 * 60; }
+    AHU.ozone.remain = Math.max(0, AHU.ozone.remain - 1);
+    pv.ozonePpm = Math.min(21.5, pv.ozonePpm + 0.06);
+    if (AHU.ozone.remain === 0) {
+      AHU.mode = 'PURGE'; AHU.ozone.phase = 'purge'; AHU.ozone.on = false;
+      AHU.ozone.remain = 30 * 60;
+    }
+  } else if (purging) {
+    out.freshDamper = Math.min(100, out.freshDamper + 8);
+    out.exhaustDamper = Math.min(60, out.exhaustDamper + 8);
+    out.returnDamper = Math.max(0, out.returnDamper - 8);
+    AHU.ozone.on = false;
+    AHU.ozone.remain = Math.max(0, AHU.ozone.remain - 1);
+    pv.ozonePpm = Math.max(0, pv.ozonePpm - 0.018);
+    if (AHU.ozone.remain === 0 && pv.ozonePpm < 0.1) { AHU.mode = 'STANDBY'; AHU.ozone.phase = 'idle'; }
   } else {
     AHU.ozone.on = false;
+    AHU.ozone.phase = 'idle';
     AHU.ozone.remain = 0;
+    pv.ozonePpm = Math.max(0, pv.ozonePpm - 0.05);
   }
+
+  /* --- 负压倒灌：无条件立即报警，正负分开计数 --- */
+  const negAlarm = AHU.alarms.find((a) => a.code === 'E-307');
+  if (pv.roomDP < 0) {
+    if (!negAlarm) {
+      AHU.alarms.unshift({ code: 'E-307', name: '房间负压（外部空气倒灌）', level: 1,
+        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+    } else negAlarm.active = true;
+  } else if (negAlarm) negAlarm.active = false;
 
   /* --- 过滤器阻力 --- */
   AHU.filters.forEach((f) => { f.dp = +(f.dp + Math.random() * 0.02).toFixed(0); });

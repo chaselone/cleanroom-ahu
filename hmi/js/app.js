@@ -39,13 +39,13 @@ function drawClimate() {
 }
 function drawAirflow() {
   const d = AHU.history.dp;
-  C.line(document.getElementById('c-dp'), [d], { min: 0, max: 20, colors: ['var(--ok)'] });
+  C.line(document.getElementById('c-dp'), [d], { min: -20, max: 40, colors: ['var(--ok)'] });
 }
 
 /* ---- 顶栏与报警条 ---- */
 function renderChrome() {
   const st = document.getElementById('run-state');
-  const map = { RUN: ['运行', ''], STANDBY: ['值班', 'state-standby'], OFF: ['停止', 'state-off'], SANITIZE: ['消毒中', 'state-sanitize'], FAULT: ['故障', 'state-fault'] };
+  const map = { RUN: ['运行', ''], STANDBY: ['值班', 'state-standby'], OFF: ['停止', 'state-off'], SANITIZE: ['消毒中', 'state-sanitize'], PURGE: ['排残中', 'state-sanitize'], FAULT: ['故障', 'state-fault'] };
   const [txt, cls] = map[AHU.mode];
   st.className = 'run-state ' + cls;
   st.querySelector('.state-txt').textContent = txt;
@@ -59,11 +59,26 @@ function renderChrome() {
   if (act.length) {
     const worst = act.slice().sort((a, b) => a.level - b.level)[0];
     strip.hidden = false;
+    strip.className = 'alarm-strip lv-' + worst.level;
     strip.innerHTML = `<span class="lv">${lvlName(worst.level)}</span>
       <span>${worst.name}（${worst.code}）</span>
       <span class="more">共 ${act.length} 条 · 点击查看 →</span>`;
   } else {
     strip.hidden = true;
+  }
+
+  /* 消毒 / 排残阶段条：剩余时间、浓度、门禁状态必须常驻（W-14） */
+  const oz = document.getElementById('oz-strip');
+  if (AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE') {
+    const mm = String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0');
+    const ss = String(AHU.ozone.remain % 60).padStart(2, '0');
+    oz.hidden = false;
+    oz.innerHTML = `<span class="lv">${AHU.mode === 'SANITIZE' ? '臭氧消毒中' : '排残中'}</span>
+      <span>剩余 <b>${mm}:${ss}</b></span>
+      <span>浓度 <b>${AHU.pv.ozonePpm.toFixed(2)} ppm</b></span>
+      <span class="more">门禁已锁定 · &lt;0.1 ppm 才解锁</span>`;
+  } else {
+    oz.hidden = true;
   }
 
   document.getElementById('clock').textContent = new Date().toTimeString().slice(0, 8);
@@ -91,12 +106,19 @@ function bindView() {
 /* ---- 交互：切模式 ---- */
 function setMode(mode) {
   if (mode === AHU.mode) return;
+  /* 排残未完成不允许切任何模式（E-105） */
+  if (AHU.mode === 'PURGE') {
+    const mm = String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0');
+    const ss = String(AHU.ozone.remain % 60).padStart(2, '0');
+    modal('排残未完成，不能切换模式', `当前浓度 ${AHU.pv.ozonePpm.toFixed(2)} ppm，需降至 0.1 ppm 以下。剩余 ${mm}:${ss}。<br>门禁在此期间保持锁定。`, '知道了', null);
+    return;
+  }
   if (mode === 'SANITIZE') {
-    modal('确认进入臭氧消毒？', '进入后：风机停、新风阀与回风阀全关、臭氧发生器启动，浓度将升至 20 ppm 以上。<b style="color:#f87171">臭氧有毒，消毒期间任何人不得进入洁净区。</b>结束后需排残 30 分钟、浓度降至 0.1 ppm 以下才能解除门禁。', '确认消毒（已清场）', () => {
+    modal('确认进入臭氧消毒？', '进入后：风机停、新风阀与回风阀全关、臭氧发生器启动，浓度将升至 20 ppm 以上。<b style="color:#f87171">臭氧有毒，消毒期间任何人不得进入洁净区。</b>结束后自动进入排残 30 分钟，浓度降至 0.1 ppm 以下才能解除门禁。', '确认消毒', () => {
       AHU.mode = 'SANITIZE';
       AHU.alarms.unshift({ code: 'E-000', name: '进入消毒模式', level: 3, time: new Date().toTimeString().slice(0, 8), acked: false, active: false });
       render(); renderChrome();
-    });
+    }, { check: '我已确认洁净区无人、门禁已锁定' });
     return;
   }
   const label = { RUN: '运行', STANDBY: '值班', OFF: '停止' }[mode];
@@ -106,12 +128,34 @@ function setMode(mode) {
     '确认切换', () => { AHU.mode = mode; render(); renderChrome(); });
 }
 
-/* ---- 交互：改参数 ---- */
+/* ---- 交互：改参数（范围校验 + 角色校验 + 本机流水）---- */
+const PARAM_RANGE = { temp: [16, 26], rh: [30, 70], dp: [5, 20], vfdStandby: [20, 35] };
+const PARAM_ROLE  = { temp: '操作员', rh: '操作员', dp: '操作员', vfdStandby: '工程师' };
+const ROLE_RANK   = { '查看': 1, '操作员': 2, '工程师': 3 };
+const ROLE = '工程师';   // 登录态占位，固件里由后端令牌校验（见 控制方案 §9 HR-900 区）
+
 function editParam(key, label, unit) {
-  modal(`修改「${label}」`, `当前值 ${AHU.sp[key]} ${unit}。修改后立即生效，并记入操作日志。`, '保存', (val) => {
+  const [lo, hi] = PARAM_RANGE[key] || [NaN, NaN];
+  const need = PARAM_ROLE[key] || '工程师';
+  if (ROLE_RANK[ROLE] < ROLE_RANK[need]) {
+    modal('权限不足', `「${label}」需要 <b>${need}</b> 及以上权限，当前登录角色为 <b>${ROLE}</b>。`, '知道了', null);
+    return;
+  }
+  modal(`修改「${label}」`, `当前值 ${AHU.sp[key]} ${unit}。允许范围 <b>${lo}~${hi} ${unit}</b>，越界将拒绝保存。`, '保存', (val) => {
     const n = parseFloat(val);
-    if (!Number.isNaN(n)) { AHU.sp[key] = n; render(); }
+    if (Number.isNaN(n)) return modalErr('请输入数字');
+    if (n < lo || n > hi) return modalErr(`超出范围：允许 ${lo}~${hi} ${unit}`);
+    AHU.oplog = AHU.oplog || [];
+    AHU.oplog.unshift({ t: new Date().toTimeString().slice(0, 8), who: ROLE, key, from: AHU.sp[key], to: n });
+    AHU.sp[key] = n;
+    render();
   }, { input: true, value: AHU.sp[key] });
+}
+
+function modalErr(msg) {
+  const e = document.querySelector('.modal-err');
+  if (e) { e.hidden = false; e.textContent = msg; }
+  return false;
 }
 
 /* ---- 弹窗 ---- */
@@ -122,6 +166,8 @@ function modal(title, body, okText, onOk, opts = {}) {
     <div class="modal">
       <h3>${title}</h3>
       <p>${body}</p>
+      <p class="modal-err" hidden></p>
+      ${opts.check ? `<label class="check"><input type="checkbox" id="modal-check"> ${opts.check}</label>` : ''}
       ${opts.input ? `<input id="modal-input" type="number" step="0.5" value="${opts.value ?? ''}"
         style="height:44px;border-radius:8px;border:1px solid var(--line);background:var(--panel-2);color:var(--txt);padding:0 12px;font-size:16px">` : ''}
       <div class="btn-row">
@@ -133,8 +179,15 @@ function modal(title, body, okText, onOk, opts = {}) {
   const input = mask.querySelector('#modal-input');
   if (input) { input.focus(); input.select(); }
   mask.querySelector('[data-cancel]').onclick = () => mask.remove();
-  mask.querySelector('[data-ok]').onclick = () => {
-    onOk && onOk(input ? input.value : null);
+  const okBtn = mask.querySelector('[data-ok]');
+  const chk = mask.querySelector('#modal-check');
+  if (chk) {
+    okBtn.disabled = true;
+    chk.onchange = () => { okBtn.disabled = !chk.checked; };
+  }
+  okBtn.onclick = () => {
+    const r = onOk ? onOk(input ? input.value : null) : true;
+    if (r === false) return;          // 校验失败时保持弹窗
     mask.remove();
   };
   mask.onclick = (e) => { if (e.target === mask) mask.remove(); };
@@ -144,6 +197,22 @@ function modal(title, body, okText, onOk, opts = {}) {
 window.addEventListener('hashchange', route);
 window.addEventListener('resize', () => { if (ROUTES[current].after) ROUTES[current].after(); });
 document.getElementById('alarm-strip').onclick = () => { location.hash = '#/alarms'; };
+
+/* 急停：长按 1 s 触发，防误触 */
+(function bindEstop() {
+  const es = document.getElementById('estop');
+  let hold = null;
+  es.addEventListener('pointerdown', () => {
+    hold = setTimeout(() => {
+      AHU.mode = 'OFF';
+      AHU.alarms.unshift({ code: 'E-104', name: '现场急停', level: 1,
+        time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
+      render(); renderChrome();
+    }, 1000);
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) =>
+    es.addEventListener(ev, () => clearTimeout(hold)));
+})();
 
 route();
 renderChrome();
