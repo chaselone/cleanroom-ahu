@@ -75,7 +75,7 @@ enum Phase : uint8_t {
 static uint8_t  phase = PH_IDLE;
 static uint16_t phaseT = 0;        /* 相位内秒表 */
 
-static uint16_t sanRemain = 0;     /* 消毒剩余秒 */
+static uint16_t sanHold = 0;       /* 消毒达标累计秒（浓度维持在 18 ppm 以上的累计时长） */
 static uint16_t purgeOver = 0;     /* 排残超时累计秒 */
 static uint16_t ozOkT = 0;         /* 浓度连续达标秒数（OZ_CONFIRM_S=300，uint8_t 装不下） */
 static uint8_t  purgeRemain = 0;   /* 排残计划剩余分钟（30 min） */
@@ -358,7 +358,7 @@ static void stepSanitize() {
     bool sealed = posOf(AO_FV101) == 0 && posOf(AO_FV103) == 0 && posOf(AO_FV102) >= 90
                   && AOState(AO_VFD101) >= OZ_SAN_FAN_HZ - 0.5f
                   && DI(DI_VFD_FB);      /* 风机真转起来（硬反馈），不是只给了频率 */
-    if (sealed) { phase = PH_SAN_GAS; phaseT = 0; sanRemain = OZ_SAN_SEC; clearAct(alarmIndexOf("E-110")); }
+    if (sealed) { phase = PH_SAN_GAS; phaseT = 0; sanHold = 0; clearAct(alarmIndexOf("E-110")); }
     else if (phaseT > OZ_SAN_SEAL_TIMEOUT_S) {
       raise(alarmIndexOf("E-110"));
       enter(ST_FAULT);
@@ -383,9 +383,32 @@ static void stepSanitize() {
       return;
     }
 
-    DO(DO_KM102, true);              /* 投臭氧 */
-    if (sanRemain > 0) sanRemain--;
-    else { DO(DO_KM102, false); enter(ST_PURGE); }
+    /* 按实测浓度闭环控发生器，不按时间开环投。
+       50 g/h 对 600 m³ 理论 31 min 就到 20 ppm，再投会冲到 30 ppm 以上，
+       滤材、密封胶、铜件都受不了。滞环 18~22 ppm 之间补投 / 停投。
+       拿不到浓度就一律停投——宁可消毒失败，不可盲投。 */
+    float oz = AI(AI_OZ101);
+    bool ozBad = isnan(oz);
+    bool needGas;
+    if (ozBad)                            needGas = false;                                   /* 没数据不投 */
+    else if (oz < OZ_TARGET_PPM - OZ_HYST_PPM)  needGas = true;                             /* 低于 18 补投 */
+    else if (oz >= OZ_TARGET_PPM + OZ_HYST_PPM) needGas = false;                            /* 到 22 停投 */
+    else                                  needGas = DOState(DO_KM102);                     /* 带内保持，不在阈值上抖 */
+    DO(DO_KM102, needGas);
+
+    /* 达到下阈值才累计维持时间；掉出去只暂停累计，不清零 */
+    if (!ozBad && oz >= OZ_TARGET_PPM - OZ_HYST_PPM && sanHold < OZ_HOLD_SEC) sanHold++;
+
+    if (phaseT >= OZ_SAN_TIMEOUT_S) {     /* 3 h 还没攒够：发生器衰减 / 漏气 / 传感器坏 */
+      DO(DO_KM102, false);
+      raise(alarmIndexOf("E-110"));
+      enter(ST_FAULT);
+      return;
+    }
+    if (sanHold >= OZ_HOLD_SEC) {         /* 浓度维持满 60 min → 消毒完成 */
+      DO(DO_KM102, false);
+      enter(ST_PURGE);
+    }
   }
 }
 

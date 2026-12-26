@@ -54,7 +54,7 @@ const AHU = {
   seasonMode: 'auto',               // auto | summer | winter（用户选择）
   seasonPending: null,              // 自动判定出的建议工况，等工程师确认
   seasonHold: 0,
-  ozone: { on: false, remain: 0, phase: 'idle', totalMin: 0 },  // phase: idle | sanitize | purge；remain 单位秒
+  ozone: { on: false, remain: 0, hold: 0, phase: 'idle', totalMin: 0 },  // phase: idle | sanitize | purge；remain=排残秒，hold=达标维持累计秒
   dehumid: false,                            // 当前是否处于除湿+再热工况
 
   filters: [
@@ -130,7 +130,7 @@ function resetAlarm(code) {
 /* 故障退出只能发生在「没有任何 active 报警」时；且必须由人操作复位触发，不自动 */
 function leaveFaultIfClear() {
   if (AHU.mode === 'FAULT' && !AHU.alarms.some((a) => a.active)) {
-    AHU.mode = 'OFF'; AHU.ozone.phase = 'idle'; AHU.ozone.okT = 0;
+    AHU.mode = 'OFF'; AHU.ozone.phase = 'idle'; AHU.ozone.okT = 0; AHU.ozone.hold = 0;
     return true;
   }
   return false;
@@ -416,7 +416,7 @@ function tickAHU() {
                    out.returnDamper >= 90 && out.vfd >= 34.5;
     if (AHU.ozone.phase === 'closing') {
       AHU.ozone.on = false;              /* 阀门没关严之前绝不投臭氧 */
-      AHU.ozone.remain = 60 * 60;
+      AHU.ozone.hold = 0;                /* 达标维持累计从 0 开始 */
       AHU.ozone.closingT = (AHU.ozone.closingT || 0) + 1;
       if (sealed) { AHU.ozone.phase = 'sanitize'; AHU.ozone.on = true; AHU.ozone.closingT = 0; }
       else if (AHU.ozone.closingT > 60) {
@@ -427,11 +427,16 @@ function tickAHU() {
           time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
       }
     } else {
-      AHU.ozone.on = true;
-      AHU.ozone.remain = Math.max(0, AHU.ozone.remain - 1);
-      pv.ozonePpm = Math.min(21.5, pv.ozonePpm + 0.06);
+      /* 按实测浓度闭环，不按时间开环投：50 g/h 照旧定时会冲到 30 ppm 以上，
+         滤材与密封胶受不了。滞环 18~22 ppm 之间补投 / 停投。 */
+      const oz = pv.ozonePpm;
+      if (oz < 18) AHU.ozone.on = true;
+      else if (oz >= 22) AHU.ozone.on = false;      /* 带内保持上一拍 */
+      pv.ozonePpm = Math.max(0, Math.min(26, oz + (AHU.ozone.on ? 0.3 : -0.06)));
       AHU.ozone.totalMin = (AHU.ozone.totalMin || 0) + 1 / 60;
-      if (AHU.ozone.remain === 0) {
+      /* 达标（>=18 ppm）才累计维持时间；掉出去只暂停，不清零 */
+      if (pv.ozonePpm >= 18) AHU.ozone.hold = Math.min(3600, (AHU.ozone.hold || 0) + 1);
+      if ((AHU.ozone.hold || 0) >= 3600) {
         AHU.mode = 'PURGE'; AHU.ozone.phase = 'purge'; AHU.ozone.on = false;
         AHU.ozone.remain = 30 * 60;
       }
@@ -471,6 +476,7 @@ function tickAHU() {
     AHU.ozone.on = false;
     AHU.ozone.phase = 'idle';
     AHU.ozone.remain = 0;
+    AHU.ozone.hold = 0;
     pv.ozonePpm = Math.max(0, pv.ozonePpm - 0.05);
   }
 

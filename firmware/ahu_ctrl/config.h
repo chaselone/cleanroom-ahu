@@ -202,9 +202,13 @@ static const AoPoint AO_TABLE[AO_COUNT] = {
 #define OZ_SAN_EXH_PCT      0.0f  /* 排风阀全关：同上 */
 #define OZ_SAN_RET_PCT    100.0f  /* 回风阀全开：形成 机组→房间→回风→机组 闭合回路 */
 #define OZ_SAN_SEAL_TIMEOUT_S 90  /* 关阀 + 起风机留 90 s（阀全行程 60 s，风机启动另需时间） */
-#define OZ_SAN_SEC         3600   /* 消毒计时 60 min。12 g/h 对 600 m³ 理论只到约 10 ppm
-                                     （到 20 ppm 需 25.7 g ≈ 2.1 h）。按 10 ppm×60 min 验收，
-                                     或换 ≥25 g/h 发生器、把本条改 7200。现场未定，暂按 60 min。 */
+/* 消毒浓度闭环：50 g/h 发生器 + 600 m³ 房间，理论 20 ppm 需 25.7 g（31 min），
+   扣滤材与表面分解实际约 45~60 min 到浓。所以不能按时间开环投——4 倍产量照旧定时
+   会冲到 30 ppm 以上，腐蚀 HEPA 密封胶与铜件。改为按 OZ-101 实测控发生器启停。 */
+#define OZ_TARGET_PPM      20.0f  /* 目标浓度 */
+#define OZ_HYST_PPM         2.0f  /* 滞环：掉到 18 补投，到 22 停投 */
+#define OZ_HOLD_SEC        3600   /* 达标（>=18 ppm）累计维持 60 min 才算消毒完成 */
+#define OZ_SAN_TIMEOUT_S   10800  /* 总超时 3 h 仍未达标 → 转故障（发生器衰减/泄漏/传感器坏） */
 #define VFD_FB_TIMEOUT_S    10    /* 启动 10 s 无运行反馈 → E-101 */
 #define VFD_FAULT_DEBOUNCE   3    /* 变频器故障 3 拍确认 */
 #define FREEZE_LIMIT_C     2.0f   /* 盘管 <2 ℃ 判防冻 */

@@ -522,7 +522,7 @@ a.jump:active{background:rgba(34,211,238,.15)}
 )ahuhmi";
 static const uint32_t HMI_STYLE_CSS_LEN = sizeof(HMI_STYLE_CSS) - 1;
 
-/* js/data.js · 35678 B */
+/* js/data.js · 36263 B */
 static const char HMI_DATA_JS[] PROGMEM = R"ahuhmi(/* 数据层：模拟点位 + 采集趋势
    真实固件里这一层换成 Modbus/ADC 读取，其余代码不用改。 */
 
@@ -579,7 +579,7 @@ const AHU = {
   seasonMode: 'auto',               // auto | summer | winter（用户选择）
   seasonPending: null,              // 自动判定出的建议工况，等工程师确认
   seasonHold: 0,
-  ozone: { on: false, remain: 0, phase: 'idle', totalMin: 0 },  // phase: idle | sanitize | purge；remain 单位秒
+  ozone: { on: false, remain: 0, hold: 0, phase: 'idle', totalMin: 0 },  // phase: idle | sanitize | purge；remain=排残秒，hold=达标维持累计秒
   dehumid: false,                            // 当前是否处于除湿+再热工况
 
   filters: [
@@ -655,7 +655,7 @@ function resetAlarm(code) {
 /* 故障退出只能发生在「没有任何 active 报警」时；且必须由人操作复位触发，不自动 */
 function leaveFaultIfClear() {
   if (AHU.mode === 'FAULT' && !AHU.alarms.some((a) => a.active)) {
-    AHU.mode = 'OFF'; AHU.ozone.phase = 'idle'; AHU.ozone.okT = 0;
+    AHU.mode = 'OFF'; AHU.ozone.phase = 'idle'; AHU.ozone.okT = 0; AHU.ozone.hold = 0;
     return true;
   }
   return false;
@@ -941,7 +941,7 @@ function tickAHU() {
                    out.returnDamper >= 90 && out.vfd >= 34.5;
     if (AHU.ozone.phase === 'closing') {
       AHU.ozone.on = false;              /* 阀门没关严之前绝不投臭氧 */
-      AHU.ozone.remain = 60 * 60;
+      AHU.ozone.hold = 0;                /* 达标维持累计从 0 开始 */
       AHU.ozone.closingT = (AHU.ozone.closingT || 0) + 1;
       if (sealed) { AHU.ozone.phase = 'sanitize'; AHU.ozone.on = true; AHU.ozone.closingT = 0; }
       else if (AHU.ozone.closingT > 60) {
@@ -952,11 +952,16 @@ function tickAHU() {
           time: new Date().toTimeString().slice(0, 8), acked: false, active: true });
       }
     } else {
-      AHU.ozone.on = true;
-      AHU.ozone.remain = Math.max(0, AHU.ozone.remain - 1);
-      pv.ozonePpm = Math.min(21.5, pv.ozonePpm + 0.06);
+      /* 按实测浓度闭环，不按时间开环投：50 g/h 照旧定时会冲到 30 ppm 以上，
+         滤材与密封胶受不了。滞环 18~22 ppm 之间补投 / 停投。 */
+      const oz = pv.ozonePpm;
+      if (oz < 18) AHU.ozone.on = true;
+      else if (oz >= 22) AHU.ozone.on = false;      /* 带内保持上一拍 */
+      pv.ozonePpm = Math.max(0, Math.min(26, oz + (AHU.ozone.on ? 0.3 : -0.06)));
       AHU.ozone.totalMin = (AHU.ozone.totalMin || 0) + 1 / 60;
-      if (AHU.ozone.remain === 0) {
+      /* 达标（>=18 ppm）才累计维持时间；掉出去只暂停，不清零 */
+      if (pv.ozonePpm >= 18) AHU.ozone.hold = Math.min(3600, (AHU.ozone.hold || 0) + 1);
+      if ((AHU.ozone.hold || 0) >= 3600) {
         AHU.mode = 'PURGE'; AHU.ozone.phase = 'purge'; AHU.ozone.on = false;
         AHU.ozone.remain = 30 * 60;
       }
@@ -996,6 +1001,7 @@ function tickAHU() {
     AHU.ozone.on = false;
     AHU.ozone.phase = 'idle';
     AHU.ozone.remain = 0;
+    AHU.ozone.hold = 0;
     pv.ozonePpm = Math.max(0, pv.ozonePpm - 0.05);
   }
 
@@ -2244,7 +2250,7 @@ function hexA(c, a) {
 )ahuhmi";
 static const uint32_t HMI_COMP_JS_LEN = sizeof(HMI_COMP_JS) - 1;
 
-/* js/views.js · 66666 B */
+/* js/views.js · 67458 B */
 static const char HMI_VIEWS_JS[] PROGMEM = R"ahuhmi(function seasonName(k) {
   return { summer: '夏季', winter: '冬季', transition: '过渡季' }[k] || '未知';
 }
@@ -2629,7 +2635,7 @@ const V = {
             <rect x="621" y="284" width="124" height="66" rx="5"
                   fill="${ozMode ? '#241a3d' : '#0f151d'}" stroke="${ozMode ? '#a78bfa' : dim}"/>
             <text x="683" y="303" text-anchor="middle" class="pid-tag">臭氧发生器 KM-102</text>
-            <text x="683" y="321" text-anchor="middle" class="pid-name">12 g/h · 石英管</text>
+            <text x="683" y="321" text-anchor="middle" class="pid-name">50 g/h · 石英管</text>
             <text x="683" y="339" text-anchor="middle" class="pid-val" fill="${ozMode ? '#c4b5fd' : '#5b6b7c'}">${ozMode ? '● 喷射中' : '○ 待机'}</text>
             <path d="M 683 284 L 683 ${DB + 2}" stroke="${ozMode ? '#a78bfa' : dim}" stroke-width="1.5" stroke-dasharray="3 3"/>
             <circle cx="683" cy="${DB + 2}" r="3" fill="${ozMode ? '#a78bfa' : dim}"/>
@@ -2658,22 +2664,23 @@ const V = {
         <div class="card-hd"><h2>臭氧发生器 KM-102</h2><span class="sp">${ozMode ? C.pill(AHU.mode === 'SANITIZE' ? '消毒中' : '排残中', 'bad') : C.pill('待机', '')}</span></div>
         <table>
           <tr><th>项</th><th>值</th></tr>
-          <tr><td>类型 / 产量</td><td class="num">石英管式 · 12 g/h（20 ppm × 600 m³ 需 ≥12 g/h）</td></tr>
+          <tr><td>类型 / 产量</td><td class="num">石英管式 · 50 g/h（600 m³ 到 20 ppm 理论 31 min，扣滤材损耗实际约 45~60 min）</td></tr>
+          <tr><td>浓度控制</td><td>闭环：实测 &lt;18 ppm 补投、≥22 ppm 停投。不按时间开环投——4 倍产量照旧定时会冲到 30 ppm 以上</td></tr>
           <tr><td>安装位置</td><td>送风机出口与中效之间，逆气流喷射进主管</td></tr>
           <tr><td>控制点</td><td class="num">DO-07 / KM-102（继电器输出，联锁不可绕过）</td></tr>
           <tr><td>反馈</td><td>无运行反馈接点（建议加：发生器故障 DI，见 §3.3 待补）</td></tr>
           <tr><td>运行状态</td><td>${AHU.ozone.on ? '<b style="color:var(--violet)">发生中</b>' : '停止'}</td></tr>
           <tr><td>当前浓度</td><td class="num">${fmtOzone()}（OZ-101，0~50 ppm）</td></tr>
-          <tr><td>消毒 / 排残剩余</td><td class="num">${ozMode ? Math.floor(AHU.ozone.remain / 60) + ' 分 ' + String(AHU.ozone.remain % 60).padStart(2, '0') + ' 秒' : '—'}</td></tr>
+          <tr><td>${AHU.mode === 'SANITIZE' ? '达标维持 / 剩余' : '消毒 / 排残剩余'}</td><td class="num">${AHU.mode === 'SANITIZE' ? (() => { const h = AHU.ozone.hold || 0; return Math.floor(h / 60) + ' 分 / 还差 ' + Math.ceil((3600 - h) / 60) + ' 分'; })() : ozMode ? Math.floor(AHU.ozone.remain / 60) + ' 分 ' + String(AHU.ozone.remain % 60).padStart(2, '0') + ' 秒' : '—'}</td></tr>
           <tr><td>累计运行</td><td class="num">${(AHU.ozone.totalMin || 0).toFixed(0)} 分钟</td></tr>
           <tr><td>维护</td><td>石英管每 8000 h 或浓度衰减 20 % 时更换；进气须干燥过滤</td></tr>
         </table>
       </div>
       <div class="card">
-        <div class="card-hd"><h2>消毒流程</h2><span class="sp">60 min + 排残 30 min</span></div>
+        <div class="card-hd"><h2>消毒流程</h2><span class="sp">达标维持 60 min + 排残 30 min</span></div>
         <div class="oz-steps">
           <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>1 密闭</b><span>新风/排风关 · 回风全开 · 风机 35 Hz 内循环 · 门禁锁定</span></div>
-          <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>2 发生</b><span>KM-102 投运，浓度升至 ≥20 ppm，维持 60 min</span></div>
+          <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>2 发生</b><span>KM-102 按实测闭环投运（18 补 / 22 停），达标维持 60 min</span></div>
           <div class="oz-step ${AHU.mode === 'PURGE' ? 'on' : ''}"><b>3 排残</b><span>新风 100 % + 排风全开 + 风机 50 Hz，30 min</span></div>
           <div class="oz-step"><b>4 放行</b><span>浓度 &lt;0.1 ppm 持续 5 min 才解除门禁<span style="color:#fbbf24">（演示层为瞬时判据，固件补计时）</span></span></div>
         </div>
@@ -3271,8 +3278,9 @@ const V = {
       <div class="card-hd"><h2>臭氧消毒</h2><span class="sp">工程师权限</span></div>
       <table>
         <tr><th>参数</th><th>值</th><th>说明</th></tr>
-        <tr><td>消毒浓度</td><td class="num">≥ 20 ppm</td><td>按房间体积与发生器产量折算时间</td></tr>
-        <tr><td>消毒时长</td><td class="num">60 min</td><td>到时自动停发生器</td></tr>
+        <tr><td>消毒浓度</td><td class="num">20 ppm（18~22 滞环）</td><td>50 g/h 对 600 m³ 理论 31 min 到浓，扣滤材损耗实际 45~60 min</td></tr>
+        <tr><td>发生器控制</td><td class="num">按实测闭环</td><td>OZ-101 &lt;18 ppm 补投、≥22 ppm 停投；不按时间开环投（4 倍产量会冲到 30 ppm 以上）。拿不到浓度一律停投</td></tr>
+        <tr><td>消毒时长</td><td class="num">达标维持 60 min</td><td>浓度 ≥18 ppm 的累计时长满 60 min 算完成；3 h 攒不够转故障</td></tr>
         <tr><td>排残时长</td><td class="num">30 min</td><td>开新风 + 排风阀全开，风机 50 Hz</td></tr>
         <tr><td>准入条件</td><td class="num">浓度 &lt; 0.1 ppm</td><td>未达标禁止解除门禁</td></tr>
       </table>
@@ -4105,4 +4113,4 @@ setInterval(() => {
 )ahuhmi";
 static const uint32_t HMI_APP_JS_LEN = sizeof(HMI_APP_JS) - 1;
 
-/* 合计 235024 B */
+/* 合计 236401 B */
