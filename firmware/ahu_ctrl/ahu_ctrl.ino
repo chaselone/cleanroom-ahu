@@ -30,8 +30,20 @@ static uint32_t lastTick = 0;
 static uint32_t bootMs   = 0;
 
 /* ---- 状态行：每秒打印，用来在没接屏的时候肉眼确认机组状态 ---- */
+static const char* STATE_NAME[] = { "?", "停机", "运行", "值班", "消毒", "排残", "故障" };
+
 static void printStatus() {
   Serial.printf("[%lus] ", (millis() - bootMs) / 1000);
+
+  uint8_t st = 1;
+#if HAS_CTRL
+  st = ctrlState();
+#endif
+  Serial.printf("%s", STATE_NAME[st > 6 ? 0 : st]);
+#if HAS_CTRL
+  if (ctrlUnacked()) Serial.printf(" 报警%u", ctrlUnacked());
+#endif
+  Serial.print(F(" | "));
 
   /* 安全相关四个点放最前，出问题一眼能看见 */
   Serial.printf("ES=%s FD=%s FRZ=%s VFDF=%s | ",
@@ -109,7 +121,6 @@ void loop() {
   if (now - lastTick >= TICK_MS) {
     lastTick = now;
     printStatus();
-    /* TODO(阶段2)：六态状态机与 L-01~L-39 联锁，在此处调用 ctrlStep() */
   }
 
   delay(2);

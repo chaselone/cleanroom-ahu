@@ -191,7 +191,8 @@ static const AoPoint AO_TABLE[AO_COUNT] = {
 
 /* ---------- 运行阈值 ---------- */
 #define OZ_LIMIT_PPM       0.1f   /* 门禁解锁判据 */
-#define OZ_CONFIRM_TICKS     5    /* 实测连续 5 拍达标才放行 */
+#define OZ_CONFIRM_S       300    /* 实测连续 5 min 达标才放行（L-20）。
+                                     界面演示层用 5 拍只为看得见效果，真机取 5 min。 */
 #define OZ_PURGE_TIMEOUT_S 7200   /* 排残 2 h 未达标转故障 */
 #define VFD_FB_TIMEOUT_S    10    /* 启动 10 s 无运行反馈 → E-101 */
 #define VFD_FAULT_DEBOUNCE   3    /* 变频器故障 3 拍确认 */
