@@ -634,3 +634,11 @@ function evaluateAlarms() {
 }
 
 function activeAlarms() { return AHU.alarms.filter((a) => a.active); }
+/* 顶栏报警条/角标的展示集合：活动 + 锁存待复位；只取 active 会让条件消失未复位的条目消失（Claude r2 P1-12） */
+function stripAlarms() { return AHU.alarms.filter((a) => a.active || a.latched); }
+
+/* 臭氧浓度统一格式化：断线一律「未知」，不许拿仿真值顶替（Claude r2 P0-4） */
+function fmtOzone() {
+  const v = AI('ozone');
+  return v == null ? '未知' : v.toFixed(2) + ' ppm';
+}

@@ -2,6 +2,9 @@
    配色：背景近黑，主色青，状态色 绿/黄/红
    面向现场触摸屏：点击区 ≥ 44px，字号不小于 13px */
 
+/* hidden 属性必须真正生效：.oz-strip 等带 display:flex 的元素，否则空条常显（Claude r2 P0-5） */
+[hidden]{display:none!important}
+
 :root{
   --bg:#0a0e13;
   --panel:#121821;
@@ -64,7 +67,7 @@ a{color:inherit;text-decoration:none}
 
 /* 急停：常驻顶栏，长按 1 s 触发 */
 .estop{
-  margin-left:14px;height:44px;min-width:72px;padding:0 16px;border-radius:10px;
+  margin-left:14px;flex-shrink:0;height:44px;min-width:72px;padding:0 16px;border-radius:10px;
   background:linear-gradient(180deg,#dc2626,#b91c1c);color:#fff;border:1px solid #ef4444;
   font-size:15px;font-weight:700;letter-spacing:2px;cursor:pointer;
   box-shadow:0 0 0 1px rgba(239,68,68,.25),0 6px 16px rgba(220,38,38,.28);
@@ -305,7 +308,7 @@ tr:last-child td{border-bottom:none}
   .topbar{height:auto;flex:0 0 auto;flex-wrap:wrap;padding:10px 12px;gap:10px}
   .brand-txt span{display:none}
   .top-right{width:100%;justify-content:space-between;order:3;border-top:1px solid var(--line);padding-top:8px}
-  .user{border:none;padding:0}
+  .user{display:none}
   .run-state{margin-left:auto}
   .layout{flex-direction:column}
   .sidenav{
@@ -438,3 +441,7 @@ a.jump:active{background:rgba(34,211,238,.15)}
 
 /* 长按急停：触摸设备上禁止页面滚动/缩放抢手势（wb r2 P0-3） */
 .estop, .btn[data-estop] { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+
+/* 启动拒因：紧贴按钮行上方，单独一行，不和长说明混排（Claude r2 P1-6） */
+.block-reason{margin:0 0 8px;padding:8px 12px;border-radius:8px;background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.3);color:#fca5a5;font-size:13px}
+.mode small,.ozone small{display:block;font-size:11px;font-weight:400;opacity:.85;line-height:1.2}

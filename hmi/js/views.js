@@ -28,7 +28,7 @@ const V = {
     <div class="flow-cfg">
       <div class="fc-left">${this.masterLeft()}</div>
       <div class="fc-right">
-        <div class="fc-tip" id="jump-cfg">改组态，左边流程图与设备卡即时跟着变；选到冲突当场标红；运行中只允许改「可在线」的维度。<a href="#/overview" data-jump="#jump-top" class="jump">↑主控</a></div>
+        <div class="fc-tip" id="jump-cfg">改动只存草稿，点「应用并生效」才落到流程图与设备卡；选到冲突当场标红；运行中不能应用组态。<a href="#/overview" data-jump="#jump-top" class="jump">↑主控</a></div>
         ${this.config(true)}
       </div>
     </div>`;
@@ -54,6 +54,11 @@ const V = {
     const canOzone   = ozFitted && allowedFrom(M, 'ozone');
     const blk        = startBlockReason();
     const faultTip   = isFault ? '故障未复位：请到「报警」页确认并复位后再启动' : blk;
+    const runCur = M === 'RUN', sbCur = M === 'STANDBY', offCur = M === 'OFF';
+    const ozLabel = !ozFitted ? '未装配'
+      : M === 'FAULT' ? '故障未复位'
+      : M === 'PURGE' ? '排残中'
+      : !canOzone ? '需先停机' : '';
     const act = activeAlarms();
     const worst = act.length ? Math.min(...act.map((a) => a.level)) : 0;
     const tempTone = Math.abs(p.supplyTemp - s.temp) > 2 ? 'warn' : 'ok';
@@ -70,16 +75,17 @@ const V = {
           <a href="#/overview" data-jump="#jump-flow" class="jump">流程图↑</a>
           <a href="#/overview" data-jump="#jump-cfg" class="jump">组态↓</a></span>
       </div>
+      ${blk ? `<div class="block-reason">${blk}</div>` : isFault ? '<div class="block-reason">故障未复位：请到「报警」页确认并复位后再启动</div>' : ''}
       <div class="master-row">
-        <button class="btn big mode run ${canStart ? 'on' : ''}" data-mode="RUN" ${canStart ? '' : 'disabled'} title="${faultTip}">启动</button>
-        <button class="btn big mode standby ${M === 'STANDBY' ? 'cur' : ''}" data-mode="STANDBY" ${canStandby ? '' : 'disabled'}>值班</button>
-        <button class="btn big mode stop ${M === 'RUN' ? 'on' : ''}" data-mode="OFF" ${canStop ? '' : 'disabled'}>${M === 'SANITIZE' ? '中止消毒' : M === 'PURGE' ? '结束排残' : '停止'}</button>
-        <button class="btn big ozone ${ozFitted ? 'ready' : ''} ${M === 'SANITIZE' ? 'on' : ''}" data-mode="SANITIZE" ${canOzone || M === 'SANITIZE' ? '' : 'disabled'}>臭氧消毒${ozFitted ? (canOzone || M === 'SANITIZE' ? '' : ' · 需先停机') : ' · 未装配'}</button>
-        <button class="btn big danger-soft" data-estop>急停<small>软停 · 长按 1 s</small></button>
+        <button class="btn big mode run ${canStart ? 'on' : ''} ${runCur ? 'cur' : ''}" data-mode="RUN" ${canStart ? '' : 'disabled'} title="${faultTip}">启动${runCur ? '<small>当前</small>' : ''}</button>
+        <button class="btn big mode standby ${canStandby ? 'on' : ''} ${sbCur ? 'cur' : ''}" data-mode="STANDBY" ${canStandby ? '' : 'disabled'}>值班${sbCur ? '<small>当前</small>' : ''}</button>
+        <button class="btn big mode stop ${canStop ? 'on' : ''} ${offCur ? 'cur' : ''}" data-mode="OFF" ${canStop ? '' : 'disabled'}>${M === 'SANITIZE' ? '中止消毒' : M === 'PURGE' ? '结束排残' : '停止'}${offCur ? '<small>当前</small>' : ''}</button>
+        <button class="btn big ozone ${ozFitted ? 'ready' : ''} ${M === 'SANITIZE' ? 'cur' : ''}" data-mode="SANITIZE" ${canOzone ? '' : 'disabled'}>臭氧消毒${ozLabel ? ' · ' + ozLabel : ''}</button>
+        <button class="btn big danger-soft" data-estop>软件停机<small>长按 1 s</small></button>
       </div>
       <div class="season-bar" style="margin-bottom:6px">
-        <span class="season-sp" style="opacity:.8">组态 ${CONFIG_SCHEMA.length} 维：</span>${cfgDirty() ? '<span class="season-chip" style="color:#fbbf24;border-color:#7c5a12">草稿未生效</span>' : ''}
-        <span class="cfg-chips">${CONFIG_SCHEMA.slice(0, 6).map((d) => { const o = optionOf(d.key, loadConfig()[d.key]); return o ? `<i>${o.label}</i>` : ''; }).join('')}${CONFIG_SCHEMA.length > 6 ? `<i class="more">其余 ${CONFIG_SCHEMA.length - 6} 项见下</i>` : ''}</span>
+        <span class="season-sp" style="opacity:.8">现行组态 ${CONFIG_SCHEMA.length} 维：</span>
+        <span class="cfg-chips">${CONFIG_SCHEMA.slice(0, 6).map((d) => { const o = optionOf(d.key, loadConfig()[d.key]); return o ? `<i>${o.label}</i>` : ''; }).join('')}${CONFIG_SCHEMA.length > 6 ? `<i class="more">其余 ${CONFIG_SCHEMA.length - 6} 项见下</i>` : ''}</span>${cfgDirty() ? `<span class="season-chip" style="color:#fbbf24;border-color:#7c5a12">另有 ${cfgDirty()} 项未应用</span>` : ''}
       </div>
       <div class="season-bar">
         <span class="season-chip s-${AHU.season}">${seasonName(AHU.season)}工况</span>
@@ -346,7 +352,7 @@ const V = {
             ${tag(862, D - 10, 'ISO 7 洁净区')}
             ${val(862, D + 16, p.roomTemp.toFixed(1) + ' ℃ · ' + p.roomRH.toFixed(0) + ' %RH')}
             ${ozMode
-              ? val(862, D + 40, p.ozonePpm.toFixed(2) + ' ppm 臭氧', '#c4b5fd')
+              ? val(862, D + 40, (fmtOzone() === '未知' ? '臭氧未知' : fmtOzone() + ' 臭氧'), '#c4b5fd')
               : val(862, D + 40, '+' + p.roomDP.toFixed(1) + ' Pa', p.roomDP < 5 ? '#f87171' : '#34d399')}
             ${name(862, D + 62, ozMode ? '门禁锁定 · 禁止入内' : p.ach.toFixed(1) + ' 次/h · 200 m²')}
           </g>
@@ -407,7 +413,7 @@ const V = {
           <tr><td>控制点</td><td class="num">DO-07 / KM-102（继电器输出，联锁不可绕过）</td></tr>
           <tr><td>反馈</td><td>无运行反馈接点（建议加：发生器故障 DI，见 §3.3 待补）</td></tr>
           <tr><td>运行状态</td><td>${AHU.ozone.on ? '<b style="color:var(--violet)">发生中</b>' : '停止'}</td></tr>
-          <tr><td>当前浓度</td><td class="num">${p.ozonePpm.toFixed(2)} ppm（OZ-101，0~50 ppm）</td></tr>
+          <tr><td>当前浓度</td><td class="num">${fmtOzone()}（OZ-101，0~50 ppm）</td></tr>
           <tr><td>消毒 / 排残剩余</td><td class="num">${ozMode ? Math.floor(AHU.ozone.remain / 60) + ' 分 ' + String(AHU.ozone.remain % 60).padStart(2, '0') + ' 秒' : '—'}</td></tr>
           <tr><td>累计运行</td><td class="num">${(AHU.ozone.totalMin || 0).toFixed(0)} 分钟</td></tr>
           <tr><td>维护</td><td>石英管每 8000 h 或浓度衰减 20 % 时更换；进气须干燥过滤</td></tr>
@@ -710,7 +716,7 @@ const V = {
         <b>有 ${dirty} 项改动尚未生效</b> —— 现在只是草稿，点位与联锁仍按已应用的组态计算。
         确认无误后点「应用并生效」，否则点「放弃」。
         <div class="cfg-apply-row">
-          <button class="btn primary" data-cfg-apply style="height:44px">应用并生效</button>
+          <button class="btn primary" data-cfg-apply style="height:44px" ${AHU.mode !== 'OFF' ? 'disabled' : ''}>应用并生效</button>${AHU.mode !== 'OFF' ? '<small style="color:#fbbf24">运行中不能应用</small>' : ''}
           <button class="btn ghost" data-cfg-discard style="height:44px">放弃改动</button>
         </div>
       </div>` : ''}
@@ -924,7 +930,7 @@ const V = {
 };
 
 function modeName(m) {
-  return { RUN: '运行', STANDBY: '值班', OFF: '停止', SANITIZE: '消毒中', PURGE: '排残中', FAULT: '故障' }[m] || m;
+  return { RUN: '运行', STANDBY: '值班', OFF: '停机', SANITIZE: '消毒中', PURGE: '排残中', FAULT: '故障' }[m] || m;
 }
 function lvlName(l) {
   return { 1: '紧急', 2: '重要', 3: '一般' }[l] || '—';

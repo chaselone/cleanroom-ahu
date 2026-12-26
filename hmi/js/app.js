@@ -56,16 +56,18 @@ function renderChrome() {
   st.className = 'run-state ' + cls;
   st.querySelector('.state-txt').textContent = txt;
 
-  const act = activeAlarms();
+  const act = stripAlarms();
+  const activeN = activeAlarms().length;
   const badge = document.getElementById('nav-badge');
-  badge.textContent = act.length;
-  badge.hidden = act.length === 0;
+  badge.textContent = activeN;
+  badge.hidden = activeN === 0;
 
-  /* 报警条：未确认的单独标出来并闪烁，避免"看见了但以为是旧的" */
+  /* 报警条：未确认的单独标出来并闪烁，避免"看见了但以为是旧的"；worst 从未确认里挑，别拿已确认的旧报警占位 */
   const strip = document.getElementById('alarm-strip');
   if (act.length) {
-    const worst = act.slice().sort((a, b) => a.level - b.level)[0];
-    const unacked = act.filter((a) => !a.acked).length;
+    const unackedList = act.filter((a) => !a.acked);
+    const worst = (unackedList.length ? unackedList : act).slice().sort((a, b) => a.level - b.level)[0];
+    const unacked = unackedList.length;
     strip.hidden = false;
     strip.className = 'alarm-strip lv-' + worst.level + (unacked ? ' unacked' : '');
     strip.innerHTML = `<span class="lv">${lvlName(worst.level)}</span>
@@ -88,11 +90,17 @@ function renderChrome() {
     const mm = String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0');
     const ss = String(AHU.ozone.remain % 60).padStart(2, '0');
     const ppmTxt = ozppm == null ? '<b style="color:#f87171">浓度未知</b>' : `<b>${ozppm.toFixed(2)} ppm</b>`;
-    const gate = ozppm == null ? '传感器无效 · <b>禁止进入</b>'
-      : ozppm >= 0.1 ? '门禁已锁定 · &lt;0.1 ppm 才解锁' : '浓度已达标 · 门禁可解除';
+    let gate;
+    if (ozppm == null) gate = '臭氧浓度未知 · <b>禁止进入</b>';
+    else if (inGas) gate = '门禁应锁定 · 未退出消毒/排残，不得进入';
+    else if (ozppm >= 0.1) gate = '门禁应锁定 · &lt;0.1 ppm 才解锁';
+    else gate = '浓度已达标 · 门禁可解除';
     oz.hidden = false;
     oz.className = 'oz-strip' + (ozppm == null || ozppm >= 0.1 ? ' danger' : ' ok');
-    oz.innerHTML = `<span class="lv">${inGas ? (closing ? '关阀密闭中（未投臭氧）' : AHU.mode === 'SANITIZE' ? '臭氧消毒中' : '排残中 · 风机 50 Hz') : '残留臭氧未散尽'}</span>
+    const lvTxt = ozppm == null ? '传感器断线 · 浓度未知'
+      : inGas ? (closing ? '关阀密闭中（未投臭氧）' : AHU.mode === 'SANITIZE' ? '臭氧消毒中' : '排残中 · 风机 50 Hz')
+      : '残留臭氧未散尽';
+    oz.innerHTML = `<span class="lv">${lvTxt}</span>
       ${inGas ? `<span>剩余 <b>${mm}:${ss}</b></span>` : '<span>已退出消毒，等待浓度回落</span>'}
       <span>浓度 ${ppmTxt}</span>
       <span class="more">${gate}</span>`;
@@ -109,7 +117,7 @@ function renderChrome() {
       ss2.hidden = false;
       ss2.innerHTML = `<span class="lv">切季进行中 → ${seasonName(sw.target)}</span>
         <span>当前阶段 <b>${name}</b> · ${sw.t}s</span>
-        <span class="more">L-39 六态 · 期间禁止改热泵模式</span>`;
+        <span class="more">切季进行中 · 期间禁止改热泵模式</span>`;
     } else {
       ss2.hidden = true;
     }
@@ -253,7 +261,7 @@ function bindView() {
         return;
       }
       if (AHU.seasonSwitch && AHU.seasonSwitch.phase !== 'idle') {
-        modal('切季进行中，禁止换向', 'L-39 六态状态机正在推进（断流/降温确认），此时改热泵模式会让状态机判据失效。<br>等切季完成或超时回退后再改。', '知道了', null);
+        modal('切季进行中，禁止换向', '切季过程正在推进（断流/降温确认），此时改热泵模式会让判据失效。<br>等切季完成或超时回退后再改。', '知道了', null);
         return;
       }
       const today = new Date().toISOString().slice(0, 10);
@@ -334,6 +342,12 @@ function exitOzoneMode() {
     return;
   }
   modal('结束排残并停机？', `实测 ${oz.toFixed(2)} ppm 已达标，停机后门禁解除。`, '确认停机', () => {
+    /* 弹窗停留期间浓度回升或断线，回调里必须重读，不能拿开弹窗时的读数（Claude r2 P0-3） */
+    const oz2 = AI('ozone');
+    if (oz2 == null || oz2 >= 0.1) {
+      modal('浓度又变了，不能停机', `当前实测 ${oz2 == null ? '断线' : oz2.toFixed(2) + ' ppm'}，仍未达标。请继续排残，或由工程师持便携仪复测签认。`, '继续排残', null);
+      return;
+    }
     AHU.mode = 'OFF'; AHU.ozone.phase = 'idle'; clearAlarmActive('E-105');
     render(); renderChrome();
   });

@@ -48,6 +48,13 @@ const C = {
 
     let lo = min, hi = max;
     if (!isFinite(lo) || !isFinite(hi) || hi - lo < 1e-6) { lo = (hi || 0) - 1; hi = (hi || 0) + 1; }
+    /* 固定量程只是基准：数据越界时向外扩展，不能把线裁出画布（Claude r2 P1-13） */
+    const vals = series.flat().filter(Number.isFinite);
+    if (vals.length) {
+      const dv = Math.min(...vals), ev = Math.max(...vals);
+      if (ev > hi) hi = ev + (hi - lo) * 0.1;
+      if (dv < lo) lo = dv - (hi - lo) * 0.1;
+    }
     const y = (v) => h - 14 - ((v - lo) / (hi - lo)) * (h - 28);
     const x = (i, n) => 8 + (i / Math.max(1, n - 1)) * (w - 16);
 
