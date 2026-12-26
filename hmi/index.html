@@ -31,6 +31,7 @@
 
 <div class="alarm-strip" id="alarm-strip" hidden></div>
 <div class="oz-strip" id="oz-strip" hidden></div>
+<div class="oz-strip" id="season-strip" hidden></div>
 
 <div class="layout">
   <nav class="sidenav" id="sidenav">
@@ -46,10 +47,10 @@
 </div>
 
 <footer class="statusbar">
-  <span class="ok"><i></i>本地控制 · 正常</span>
-  <span>BMS 通讯：已连接</span>
-  <span>采样 1 s</span>
-  <span class="ver">v0.4 · 组态可选 · 界面待确认</span>
+  <span class="ok" id="sb-ctrl"><i></i>本地控制</span>
+  <span id="sb-bms">BMS 通讯：--</span>
+  <span id="sb-scan">采样 1 s</span>
+  <span class="ver" id="sb-ver">v0.12 · 组态可选 · 界面待确认</span>
 </footer>
 
 <script>window.addEventListener("error",function(e){var d=document.getElementById("boot-err");if(!d){d=document.createElement("div");d.id="boot-err";d.style.cssText="position:fixed;left:0;right:0;bottom:0;z-index:9999;background:#7f1d1d;color:#fff;padding:10px 12px;font:13px/1.5 system-ui";document.body.appendChild(d);}d.textContent="脚本报错，界面未渲染："+e.message;},true);</script>

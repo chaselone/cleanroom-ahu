@@ -37,7 +37,7 @@ const C = {
   },
 
   /* 折线：直接画在 canvas 上 */
-  line(canvas, series, { min, max, colors = ['var(--cyan)'], fill = true } = {}) {
+  line(canvas, series, { min, max, colors = ['var(--cyan)'], fill = true, sp = null, unit = '', fixed = false } = {}) {
     if (!canvas) return;
     const dpr = window.devicePixelRatio || 1;
     const w = canvas.clientWidth || 600, h = canvas.clientHeight || 160;
@@ -51,11 +51,24 @@ const C = {
     const y = (v) => h - 14 - ((v - lo) / (hi - lo)) * (h - 28);
     const x = (i, n) => 8 + (i / Math.max(1, n - 1)) * (w - 16);
 
-    // 网格
+    // 网格 + 纵轴刻度（没刻度的曲线看不出量级，噪声会被读成大波动）
     ctx.strokeStyle = '#1a232f'; ctx.lineWidth = 1;
+    ctx.font = '10px system-ui'; ctx.fillStyle = '#7f8fa0'; ctx.textAlign = 'left';
     for (let g = 0; g <= 4; g++) {
       const yy = 14 + g * ((h - 28) / 4);
       ctx.beginPath(); ctx.moveTo(8, yy); ctx.lineTo(w - 8, yy); ctx.stroke();
+      const val = hi - (g / 4) * (hi - lo);
+      ctx.fillText(val.toFixed(unit === '℃' ? 1 : 0) + unit, w - 40, yy - 2);
+    }
+
+    // 设定线：量程固定时也画出来，才能一眼看出偏了多少
+    if (sp != null && isFinite(sp)) {
+      const sy = y(sp);
+      ctx.save();
+      ctx.setLineDash([5, 4]); ctx.strokeStyle = 'rgba(251,191,36,.75)'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(8, sy); ctx.lineTo(w - 8, sy); ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = 'rgba(251,191,36,.9)'; ctx.fillText('设定 ' + sp + unit, 10, sy - 3);
     }
 
     series.forEach((data, si) => {

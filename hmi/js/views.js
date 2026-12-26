@@ -2,6 +2,15 @@ function seasonName(k) {
   return { summer: '夏季', winter: '冬季', transition: '过渡季' }[k] || '未知';
 }
 
+/* 组态草稿：改选项只进草稿，点「应用」才落盘（评审 P0-6：一点即生效会让现场在不知情下换掉联锁集合） */
+let CFG_DRAFT = null;
+function cfgNow() { return CFG_DRAFT || loadConfig(); }
+function cfgDirty() {
+  if (!CFG_DRAFT) return 0;
+  const base = loadConfig();
+  return Object.keys(CFG_DRAFT).filter((k) => CFG_DRAFT[k] !== base[k]).length;
+}
+
 /* 视图层：每个函数返回一屏 HTML */
 
 const V = {
@@ -27,8 +36,20 @@ const V = {
 
   masterLeft() {
     const p = AHU.pv, s = AHU.sp;
-    /* 在动的状态：运行 / 值班 / 消毒中 / 排残中 —— 这些都不该亮「启动」，只亮「停止」 */
-    const RUNNING_LIKE = ['RUN', 'STANDBY', 'SANITIZE', 'PURGE'].includes(AHU.mode);
+    /* 模式键按「当前模式 → 允许目标」一张表同时控制亮显与可点（评审 P0-3/4/5）：
+       OFF      : 可点 启动 / 值班；不可点 停止
+       STANDBY  : 可点 启动（直接升运行）/ 停止
+       RUN      : 可点 值班（降档）/ 停止
+       SANITIZE : 只能等消毒结束；PURGE 同理
+       FAULT    : 只能去报警页复位，启动置灰并说明原因 */
+    const M = AHU.mode;
+    const canStart   = M === 'OFF' || M === 'STANDBY';
+    const canStandby = M === 'OFF' || M === 'RUN';
+    const canStop    = M === 'RUN' || M === 'STANDBY';
+    const isFault    = M === 'FAULT';
+    const ozFitted   = V.has('ozone', 'yes');
+    const canOzone   = ozFitted && M === 'OFF';
+    const faultTip   = isFault ? '故障未复位：请到「报警」页确认并复位后再启动' : '';
     const act = activeAlarms();
     const worst = act.length ? Math.min(...act.map((a) => a.level)) : 0;
     const tempTone = Math.abs(p.supplyTemp - s.temp) > 2 ? 'warn' : 'ok';
@@ -46,11 +67,11 @@ const V = {
           <a href="#/overview" data-jump="#jump-cfg" class="jump">组态↓</a></span>
       </div>
       <div class="master-row">
-        <button class="btn big mode run ${RUNNING_LIKE ? '' : 'on'}" data-mode="RUN" ${RUNNING_LIKE ? 'disabled' : ''}>启动</button>
-        <button class="btn big mode standby" data-mode="STANDBY" ${AHU.mode === 'STANDBY' ? 'disabled' : ''}>值班</button>
-        <button class="btn big mode stop ${RUNNING_LIKE ? 'on' : ''}" data-mode="OFF" ${AHU.mode === 'OFF' ? 'disabled' : ''}>停止</button>
-        <button class="btn big ozone ${V.has('ozone', 'yes') ? 'ready' : ''} ${AHU.mode === 'SANITIZE' ? 'on' : ''}" data-mode="SANITIZE" ${V.has('ozone', 'yes') ? '' : 'disabled'}>臭氧消毒${V.has('ozone', 'yes') ? '' : ' · 未装配'}</button>
-        <button class="btn big danger" data-estop>急停</button>
+        <button class="btn big mode run ${canStart ? 'on' : ''}" data-mode="RUN" ${canStart ? '' : 'disabled'} title="${faultTip}">启动</button>
+        <button class="btn big mode standby ${M === 'STANDBY' ? 'cur' : ''}" data-mode="STANDBY" ${canStandby ? '' : 'disabled'}>值班</button>
+        <button class="btn big mode stop ${M === 'RUN' ? 'on' : ''}" data-mode="OFF" ${canStop ? '' : 'disabled'}>停止</button>
+        <button class="btn big ozone ${ozFitted ? 'ready' : ''} ${M === 'SANITIZE' ? 'on' : ''}" data-mode="SANITIZE" ${canOzone || M === 'SANITIZE' ? '' : 'disabled'}>臭氧消毒${ozFitted ? (canOzone || M === 'SANITIZE' ? '' : ' · 需先停机') : ' · 未装配'}</button>
+        <button class="btn big danger-soft" data-estop>急停<small>软停 · 长按 1 s</small></button>
       </div>
       <div class="season-bar" style="margin-bottom:6px">
         <span class="season-sp" style="opacity:.8">组态 ${CONFIG_SCHEMA.length} 维：</span>
@@ -61,7 +82,7 @@ const V = {
         <span class="season-sp">室外 ${p.outdoorTemp.toFixed(1)} ℃ · ${AHU.seasonMode === 'auto' ? '自动判定' : '手动锁定'}</span>
         ${AHU.seasonPending ? `<button class="btn ghost season-confirm" data-season-confirm>建议切换到${seasonName(AHU.seasonPending)} · 确认</button>` : ''}
       </div>
-      <div class="master-hint">急停需长按 1 秒（松手取消）；<b>消毒只能从「停止」进入</b>，运行中会要求先停机吹扫；排残未完成不能切模式</div>
+      <div class="master-hint">${isFault ? '<b style="color:#f87171">故障态：启动已锁定，先去「报警」页复位。</b>' : ''}${isFault ? '<br>' : ''}绿色「启动」= 现在可以按；灰的 = 当前状态下不允许（消毒中、排残中、故障未复位）。<b>消毒只能从「停机」进入</b>，运行中先停机吹扫；排残未完成不能切模式。</div>
     </div>
 
     ${this.processRest()}
@@ -144,7 +165,7 @@ const V = {
           return `<div>
             <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px">
               <span>${f.grade} ${f.name}</span>
-              <span class="num" style="color:var(--${tone === 'ok' ? 'ok' : tone === 'warn' ? 'warn' : 'bad'})">${f.dp} / ${f.alarm} Pa</span>
+              <span class="num" style="color:var(--${tone === 'ok' ? 'ok' : tone === 'warn' ? 'warn' : 'bad'})">${f.dp} / ${f.alarm} Pa${AHU.pv.airflow < 500 ? '<i style="font-style:normal;color:#7d8b9c;font-size:10px"> 末次运行</i>' : ''}</span>
             </div>
             ${C.bar(pct, tone)}
           </div>`;
@@ -328,7 +349,7 @@ const V = {
 
           <!-- 回风管 -->
           <path d="M 880 ${D + 110} L 880 372 L 180 372 L 180 ${DB}" fill="none" stroke="${line}" stroke-width="1.5"/>
-          ${name(760, 364, '回风 ' + (p.airflow * 0.72 | 0).toLocaleString() + ' m³/h')}
+          ${name(760, 364, '回风 ≈' + (p.airflow * 0.72 | 0).toLocaleString() + ' m³/h（按 72% 设计值）')}
           <g>
             <rect x="286" y="358" width="34" height="28" rx="3" fill="#0f151d" stroke="${dim}"/>
             <rect x="289" y="${384 - 24 * o.returnDamper / 100}" width="28" height="${24 * o.returnDamper / 100}" fill="#22d3ee" opacity=".45"/>
@@ -591,7 +612,8 @@ const V = {
   /* ---------- 6.1 机组组态 ---------- */
   config(isCompact) {
     const compact = isCompact === true;
-    const cfg = loadConfig();
+    const cfg = cfgNow();
+    const dirty = cfgDirty();
     const c = computeConfig(cfg);
 
     const stopped = AHU.mode === 'OFF';
@@ -675,6 +697,14 @@ const V = {
         <b>每选一项都会同时改变四件事</b>：需要的点位、启用或取消的联锁、通讯对接方式、施工与调试步骤。
         下面全部按当前选择实时计算，改完可一键复制摘要交给施工单位。
       </div>`}
+      ${dirty ? `<div class="cfg-gate warn">
+        <b>有 ${dirty} 项改动尚未生效</b> —— 现在只是草稿，点位与联锁仍按已应用的组态计算。
+        确认无误后点「应用并生效」，否则点「放弃」。
+        <div class="cfg-apply-row">
+          <button class="btn primary" data-cfg-apply style="height:44px">应用并生效</button>
+          <button class="btn ghost" data-cfg-discard style="height:44px">放弃改动</button>
+        </div>
+      </div>` : ''}
       <div class="cfg-gate ${stopped ? 'ok' : 'lock'}">
         ${stopped
           ? '当前机组处于 <b>停机</b>，结构性组态可调整。改完需按下方「变更程序」验证后再投入运行。'

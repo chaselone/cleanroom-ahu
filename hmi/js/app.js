@@ -18,12 +18,6 @@ function route() {
   const key = (location.hash.replace('#/', '') || 'overview').split('?')[0];
   current = ROUTES[key] ? key : 'overview';
   render();
-  /* 主控 / 流程图 / 组态 同屏：区块内平滑跳转，不重载页面 */
-  document.querySelectorAll('[data-jump]').forEach((a) => a.addEventListener('click', (e) => {
-    e.preventDefault();
-    const t = document.querySelector(a.getAttribute('data-jump'));
-    if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }));
 
   document.querySelectorAll('.nav-item').forEach((el) => {
     el.classList.toggle('active', el.getAttribute('href') === '#/' + current);
@@ -42,19 +36,22 @@ function render() {
 
 /* ---- 画布 ---- */
 function drawClimate() {
+  /* 量程固定：温度 16~26 ℃、湿度 30~70 %RH（与设定可调范围一致），带设定线。
+     原来按当段极值自动缩放，°C 级噪声会被画成剧烈波动（评审 P1-12） */
   const t = AHU.history.temp, rh = AHU.history.rh;
-  C.line(document.getElementById('c-temp'), [t], { min: Math.min(...t) - 1, max: Math.max(...t) + 1, colors: ['var(--cyan)'] });
-  C.line(document.getElementById('c-rh'), [rh], { min: Math.min(...rh) - 4, max: Math.max(...rh) + 4, colors: ['var(--violet)'] });
+  C.line(document.getElementById('c-temp'), [t], { min: 16, max: 26, colors: ['var(--cyan)'], sp: AHU.sp.temp, unit: '℃' });
+  C.line(document.getElementById('c-rh'), [rh], { min: 30, max: 70, colors: ['var(--violet)'], sp: AHU.sp.rh, unit: '%' });
 }
 function drawAirflow() {
   const d = AHU.history.dp;
-  C.line(document.getElementById('c-dp'), [d], { min: -20, max: 40, colors: ['var(--ok)'] });
+  C.line(document.getElementById('c-dp'), [d], { min: -20, max: 40, colors: ['var(--ok)'], sp: AHU.sp.dp, unit: 'Pa' });
 }
 
 /* ---- 顶栏与报警条 ---- */
 function renderChrome() {
   const st = document.getElementById('run-state');
-  const map = { RUN: ['运行', ''], STANDBY: ['值班', 'state-standby'], OFF: ['停止', 'state-off'], SANITIZE: ['消毒中', 'state-sanitize'], PURGE: ['排残中', 'state-sanitize'], FAULT: ['故障', 'state-fault'] };
+  const map = { RUN: ['运行', ''], STANDBY: ['值班', 'state-standby'], OFF: ['停机', 'state-off'],
+    SANITIZE: ['消毒中', 'state-sanitize'], PURGE: ['排残中', 'state-purge'], FAULT: ['故障', 'state-fault'] };
   const [txt, cls] = map[AHU.mode];
   st.className = 'run-state ' + cls;
   st.querySelector('.state-txt').textContent = txt;
@@ -64,31 +61,70 @@ function renderChrome() {
   badge.textContent = act.length;
   badge.hidden = act.length === 0;
 
+  /* 报警条：未确认的单独标出来并闪烁，避免"看见了但以为是旧的" */
   const strip = document.getElementById('alarm-strip');
   if (act.length) {
     const worst = act.slice().sort((a, b) => a.level - b.level)[0];
+    const unacked = act.filter((a) => !a.acked).length;
     strip.hidden = false;
-    strip.className = 'alarm-strip lv-' + worst.level;
+    strip.className = 'alarm-strip lv-' + worst.level + (unacked ? ' unacked' : '');
     strip.innerHTML = `<span class="lv">${lvlName(worst.level)}</span>
       <span>${worst.name}（${worst.code}）</span>
+      ${unacked ? `<span class="unack">${unacked} 条待确认</span>` : ''}
       <span class="more">共 ${act.length} 条 · 点击查看 →</span>`;
   } else {
     strip.hidden = true;
   }
 
-  /* 消毒 / 排残阶段条：剩余时间、浓度、门禁状态必须常驻（W-14） */
+  /* 臭氧 / 门禁：只要浓度可能不为 0 就必须常驻，不能因为切了模式就消失（评审 P0-2） */
   const oz = document.getElementById('oz-strip');
-  if (AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE') {
+  const ozppm = AI('ozone');
+  const inGas = AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE';
+  const stillGas = ozppm == null ? inGas : ozppm >= 0.1;
+  if (inGas || stillGas) {
     const closing = AHU.mode === 'SANITIZE' && AHU.ozone.phase === 'closing';
     const mm = String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0');
     const ss = String(AHU.ozone.remain % 60).padStart(2, '0');
+    const ppmTxt = ozppm == null ? '<b style="color:#f87171">浓度未知</b>' : `<b>${ozppm.toFixed(2)} ppm</b>`;
+    const gate = ozppm == null ? '传感器无效 · <b>禁止进入</b>'
+      : ozppm >= 0.1 ? '门禁已锁定 · &lt;0.1 ppm 才解锁' : '浓度已达标 · 门禁可解除';
     oz.hidden = false;
-    oz.innerHTML = `<span class="lv">${closing ? '关阀密闭中（未投臭氧）' : AHU.mode === 'SANITIZE' ? '臭氧消毒中' : '排残中 · 风机 50 Hz'}</span>
-      <span>剩余 <b>${mm}:${ss}</b></span>
-      <span>浓度 <b>${AHU.pv.ozonePpm.toFixed(2)} ppm</b></span>
-      <span class="more">门禁已锁定 · &lt;0.1 ppm 才解锁</span>`;
+    oz.className = 'oz-strip' + (ozppm == null || ozppm >= 0.1 ? ' danger' : ' ok');
+    oz.innerHTML = `<span class="lv">${inGas ? (closing ? '关阀密闭中（未投臭氧）' : AHU.mode === 'SANITIZE' ? '臭氧消毒中' : '排残中 · 风机 50 Hz') : '残留臭氧未散尽'}</span>
+      ${inGas ? `<span>剩余 <b>${mm}:${ss}</b></span>` : '<span>已退出消毒，等待浓度回落</span>'}
+      <span>浓度 ${ppmTxt}</span>
+      <span class="more">${gate}</span>`;
   } else {
     oz.hidden = true;
+  }
+
+  /* 切季六态：提到顶部常驻，不再只藏在冷热源卡里的 12 px 小字（评审 P1-17） */
+  const ss2 = document.getElementById('season-strip');
+  if (ss2) {
+    const sw = AHU.seasonSwitch;
+    if (sw && sw.phase !== 'idle') {
+      const name = { close: '关闭冷热阀', stopSrc: '等待源侧停泵', flowOff: '确认水流已断', tempFall: '等水温回落', done: '复位并切工况' }[sw.phase] || sw.phase;
+      ss2.hidden = false;
+      ss2.innerHTML = `<span class="lv">切季进行中 → ${seasonName(sw.target)}</span>
+        <span>当前阶段 <b>${name}</b> · ${sw.t}s</span>
+        <span class="more">L-39 六态 · 期间禁止改热泵模式</span>`;
+    } else {
+      ss2.hidden = true;
+    }
+  }
+
+  /* 页脚：通讯、控制来源、数据新鲜度必须是真状态，不能写死（评审 P0-7） */
+  const ctrl = document.getElementById('sb-ctrl');
+  if (ctrl) ctrl.innerHTML = AHU.comm === false
+    ? '<i class="bad"></i>通讯中断 · 本地保持'
+    : '<i></i>本地控制 · 正常';
+  const bms = document.getElementById('sb-bms');
+  if (bms) bms.textContent = 'BMS 通讯：' + (AHU.comm === false ? '已断开' : '已连接');
+  const scan = document.getElementById('sb-scan');
+  if (scan) {
+    const age = Math.round((Date.now() - (AHU.lastTick || Date.now())) / 1000);
+    scan.textContent = AHU.comm === false ? '数据未刷新 ' + age + ' s' : '采样 1 s';
+    scan.className = age > 3 ? 'stale' : '';
   }
 
   document.getElementById('clock').textContent = new Date().toTimeString().slice(0, 8);
@@ -96,6 +132,15 @@ function renderChrome() {
 
 /* ---- 事件绑定 ---- */
 function bindView() {
+  /* 页内跳转：每次重绘后重新绑定（视图被整段替换，旧监听会丢） */
+  document.querySelectorAll('[data-jump]').forEach((a) => {
+    a.onclick = (e) => {
+      e.preventDefault();
+      const t = document.querySelector(a.getAttribute('data-jump'));
+      if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  });
+
   document.querySelectorAll('[data-ack]').forEach((b) => {
     b.onclick = () => {
       const code = b.dataset.ack;
@@ -109,29 +154,50 @@ function bindView() {
     b.onclick = () => { resetAlarm(b.dataset.reset); render(); renderChrome(); };
   });
 
-  /* 组态选择：选完立刻重算点位/联锁/通讯，并落盘 */
+  /* 组态选择：只改草稿，不落盘；点「应用并生效」才写（评审 P0-6） */
   document.querySelectorAll('[data-cfg]').forEach((b) => {
     b.onclick = () => {
       const [key, id] = b.dataset.cfg.split(':');
-      /* 双保险：界面已锁定，逻辑层再拦一次 —— 运行中改结构性组态等于抽走安全联锁 */
       const dim = CONFIG_SCHEMA.find((d) => d.key === key);
       if (dim && !dim.hot && AHU.mode !== 'OFF') {
         modal('运行中不能改组态', `当前<b>${modeName(AHU.mode)}</b>，结构性组态已锁定。<br>组态改的是 I/O 分配与安全联锁集合，运行中修改会在阀门动作过程中抽走保护。<br><br>请先切到「停机」并确认无消毒、无排残，再调整。`, '知道了', null);
         return;
       }
-      const cfg = loadConfig();
-      if (cfg[key] === id) return;
-      const before = computeConfig(cfg);
-      cfg[key] = id;
-      saveConfig(cfg);
-      const after = computeConfig(cfg);
-      const dIO = after.io.total - before.io.total;
-      AHU.alarms.unshift({ code: 'E-510', name: `组态变更：${b.dataset.name}`,
-        level: 3, time: new Date().toTimeString().slice(0, 8), acked: false, active: false });
-      render(); renderChrome();
-      modal('组态已变更', `已切换为「${b.dataset.name}」。<br>点位数 ${before.io.total} → <b>${after.io.total}</b>（${dIO >= 0 ? '+' : ''}${dIO}）。<br>启用联锁 ${before.on.length} → <b>${after.on.length}</b> 条，因组态取消 ${after.off.length} 条。<br><br>变更已写入组态记录，施工前请把「施工对接清单」交底。`, '知道了', null);
+      if (!CFG_DRAFT) CFG_DRAFT = { ...loadConfig() };
+      if (CFG_DRAFT[key] === id) return;
+      CFG_DRAFT[key] = id;
+      render();
     };
   });
+
+  /* 应用草稿：先查组合冲突，阻断级冲突不许应用 */
+  const applyBtn = document.querySelector('[data-cfg-apply]');
+  if (applyBtn) applyBtn.onclick = () => {
+    if (!CFG_DRAFT) return;
+    const conf = configConflicts(CFG_DRAFT);
+    const block = conf.filter((x) => x.level === 'block');
+    if (block.length) {
+      modal('组合冲突，不能应用', block.map((x) => `<b>✕ ${x.text}</b><br>${x.why}`).join('<br><br>'), '回去改', null);
+      return;
+    }
+    const before = computeConfig(loadConfig());
+    const next = { ...CFG_DRAFT };
+    const after = computeConfig(next);
+    const labels = CONFIG_SCHEMA.map((d) => {
+      const a = optionOf(d.key, loadConfig()[d.key]);
+      const bb = optionOf(d.key, next[d.key]);
+      return a && bb && a.id !== bb.id ? `${d.name}：${a.label} → <b>${bb.label}</b>` : '';
+    }).filter(Boolean);
+    saveConfig(next);
+    CFG_DRAFT = null;
+    AHU.alarms.unshift({ code: 'E-510', name: '组态变更已应用', level: 3,
+      time: new Date().toTimeString().slice(0, 8), last: '', count: 1, acked: false, active: false, latched: false });
+    render(); renderChrome();
+    modal('组态已应用', `${labels.join('<br>')}<br><br>点位数 ${before.io.total} → <b>${after.io.total}</b>；启用联锁 ${before.on.length} → <b>${after.on.length}</b> 条。<br>施工前请把「施工对接清单」交底。`, '知道了', null);
+  };
+  const discBtn = document.querySelector('[data-cfg-discard]');
+  if (discBtn) discBtn.onclick = () => { CFG_DRAFT = null; render(); };
+
   const cp = document.querySelector('[data-cfg-copy]');
   if (cp) cp.onclick = () => {
     const txt = configSummaryText(loadConfig());
@@ -147,7 +213,7 @@ function bindView() {
       modal('运行中不能改回默认组态', `当前<b>${modeName(AHU.mode)}</b>。恢复默认会改动结构性组态，等同于在线更换冷热源配置。<br>请先切到「停机」。`, '知道了', null);
       return;
     }
-    saveConfig({ ...DEFAULT_CONFIG }); render();
+    saveConfig({ ...DEFAULT_CONFIG }); CFG_DRAFT = null; render();
     modal('已恢复默认组态', '恢复为当前现场配置（集中冷冻水 + 市政供热 + 纯蒸汽 + 电再热）。', '知道了', null);
   };
 
@@ -217,6 +283,15 @@ function bindView() {
     b.onclick = () => editParam(b.dataset.edit, b.dataset.label, b.dataset.unit);
   });
 }
+
+/* ---- 重绘守卫：手指还按着的时候不许重绘 ----
+   1 s 定时器整页重写 innerHTML 会把按下的按钮换掉，click 丢失、长按失效。
+   按下置忙（覆盖长按时长），抬手后 300 ms 恢复。 */
+let busyUntil = 0;
+document.addEventListener('pointerdown', () => { busyUntil = Date.now() + 4000; }, true);
+['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) =>
+  document.addEventListener(ev, () => { busyUntil = Math.max(busyUntil, Date.now() + 300); }, true));
+function uiBusy() { return Date.now() < busyUntil; }
 
 /* ---- 交互：切模式 ---- */
 function setMode(mode) {
@@ -418,6 +493,8 @@ renderChrome();
 setInterval(() => {
   tickAHU();
   evaluateAlarms();
-  if (['overview', 'process', 'climate', 'airflow', 'filters'].includes(current)) render();
   renderChrome();
+  /* 手指按着时不重绘，避免点击/长按被换掉 */
+  if (uiBusy()) return;
+  if (['overview', 'process', 'climate', 'airflow', 'filters'].includes(current)) render();
 }, 1000);

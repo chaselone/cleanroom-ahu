@@ -41,7 +41,7 @@ const AHU = {
   /* AI 实测值：null = 断线（<3.6 mA / >21 mA），禁止沿上次值，禁止用推导值顶替 */
   ai: { supplyTemp: 22.4, supplyRH: 51.8, returnTemp: 26.1, returnRH: 56.4,
         coilTemp: 14.9, chwSupply: 7.0, chwReturn: 7.2, hwSupply: 62.0, hwReturn: 62.0,
-        roomDP: 0, steamPressure: 0.4 },
+        roomDP: 0, steamPressure: 0.4, ozone: 0.0 },
   aiFault: {},            /* { coilTemp: true } —— 演示注入的断线位 */
   sim: { sourceStop: false },        /* 源侧应答模拟（厂务停泵这一现场动作，不是 DI 写） */
   pos: { cool: 0, heat: 0, humid: 0 },   /* 阀门关到位反馈（0~100），状态机只认它，不认指令值 */
@@ -81,8 +81,22 @@ function AI(k) { return AHU.aiFault[k] ? null : AHU.ai[k]; }
    去重一律按 code + active；条件消失只清 active，不清 latched。 */
 function raiseAlarm(code, name, level, opts) {
   const o = opts || {};
-  if (AHU.alarms.some((a) => a.code === code && a.active)) return false;
-  AHU.alarms.unshift({ code, name, level, time: new Date().toTimeString().slice(0, 8),
+  const now = new Date().toTimeString().slice(0, 8);
+  /* 去重按 code：仍在成立的就累计次数；已锁存未复位的重新置 active，不再插新条
+     （否则闪断一次就堆一条，报警页会被同一故障刷满 —— 评审 P1-9） */
+  const old = AHU.alarms.find((a) => a.code === code);
+  if (old) {
+    old.count = (old.count || 1) + 1;
+    old.last = now;
+    if (old.active) return false;
+    old.active = true;
+    old.acked = false;
+    old.latched = o.latched !== false;
+    old.manual = !!(o.manual || old.manual);
+    AHU.alarms.unshift(...AHU.alarms.splice(AHU.alarms.indexOf(old), 1));   /* 提到最前 */
+    return true;
+  }
+  AHU.alarms.unshift({ code, name, level, time: now, last: now, count: 1,
     acked: false, active: true, latched: o.latched !== false, manual: !!o.manual });
   return true;
 }
@@ -147,6 +161,8 @@ function simSensors(pv, out) {
   put('hwSupply', AHU.source.hwSupply);
   put('hwReturn', AHU.source.hwReturnM != null ? AHU.source.hwReturnM : 62.0 - out.heatValve / 100 * 11.2);
   put('steamPressure', AHU.source.steamPressure != null ? AHU.source.steamPressure : 0.4);
+  /* OZ-101 臭氧浓度变送器：0~50 ppm，4~20 mA；断线时 AI() 返回 null → 界面显示"浓度未知，禁止进入" */
+  put('ozone', pv.ozonePpm + (Math.random() - 0.5) * 0.04 > 0 ? Math.max(0, pv.ozonePpm + (Math.random() - 0.5) * 0.04) : 0);
   /* 阀门关到位反馈（限速跟随，状态机只认它） */
   const slew = (cur, tgt) => Math.abs(tgt - cur) <= 2 ? tgt : cur + Math.sign(tgt - cur) * 2;
   AHU.pos.cool = slew(AHU.pos.cool, out.coolValve);
@@ -155,6 +171,7 @@ function simSensors(pv, out) {
 }
 
 function tickAHU() {
+  AHU.lastTick = Date.now();
   const pv = AHU.pv, out = AHU.out, sp = AHU.sp;
   const running = AHU.mode === 'RUN';
   const standby = AHU.mode === 'STANDBY';

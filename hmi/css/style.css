@@ -414,3 +414,24 @@ a.jump:active{background:rgba(34,211,238,.15)}
   box-shadow:0 0 0 2px rgba(167,139,250,.16),0 6px 18px rgba(139,92,246,.24)}
 .master-row .btn.mode:disabled{opacity:1;cursor:default;filter:none;border-color:rgba(148,163,184,.22);color:#75879a;background:rgba(148,163,184,.045)}
 .master-row .btn.ozone:disabled{opacity:1;cursor:default;filter:none;color:#5d6b79;border-style:dashed;background:rgba(255,255,255,.02)}
+/* 值班当前态：不实心（主操作是升运行），用青描边标出"我在这" */
+.master-row .btn.mode.cur{border-color:rgba(56,189,248,.55);color:#bfe6ff;background:rgba(56,189,248,.08)}
+/* 主控行的急停是软件停机（真急停是硬线蘑菇头），用描边红区别于顶栏实心红，避免两个"真急停" */
+.btn.big.danger-soft{background:rgba(239,68,68,.1);border:1px solid rgba(248,113,113,.55);color:#fca5a5;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;line-height:1.1}
+.btn.big.danger-soft small{font-size:10px;font-weight:400;color:#f0a3a3;letter-spacing:0}
+.btn.big.danger-soft:active{background:rgba(239,68,68,.22)}
+/* 六态：排残单独配色，停机不脉动（脉动=在动，停机还在动是误读） */
+.run-state.state-purge{background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.34)}
+.run-state.state-off .dot{animation:none;background:#64748b;box-shadow:none}
+.run-state.state-fault .dot{animation:none}
+/* 报警条：未确认的闪烁 + 加一枚"待确认"标记 */
+.alarm-strip.unacked .unack{font-size:11px;padding:1px 7px;border-radius:20px;background:rgba(248,113,113,.18);
+  border:1px solid rgba(248,113,113,.45);color:#fecaca;animation:unack 1.1s ease-in-out infinite}
+@keyframes unack{0%,100%{opacity:1}50%{opacity:.4}}
+.alarm-strip.lv-3{background:rgba(248,113,113,.14);color:#ffd9d9;border-color:rgba(248,113,113,.42)}
+/* 臭氧条：危险/正常两种底色；门禁未解除用暗红 */
+.oz-strip.danger{background:rgba(248,113,113,.1);border-color:rgba(248,113,113,.35);color:#ffd9d9}
+.oz-strip.ok{background:rgba(52,211,153,.08);border-color:rgba(52,211,153,.3);color:#c9f7e4}
+/* 页脚数据不新鲜 */
+.statusbar .stale{color:#fbbf24}
