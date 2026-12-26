@@ -27,6 +27,8 @@ const V = {
 
   masterLeft() {
     const p = AHU.pv, s = AHU.sp;
+    /* 在动的状态：运行 / 值班 / 消毒中 / 排残中 —— 这些都不该亮「启动」，只亮「停止」 */
+    const RUNNING_LIKE = ['RUN', 'STANDBY', 'SANITIZE', 'PURGE'].includes(AHU.mode);
     const act = activeAlarms();
     const worst = act.length ? Math.min(...act.map((a) => a.level)) : 0;
     const tempTone = Math.abs(p.supplyTemp - s.temp) > 2 ? 'warn' : 'ok';
@@ -44,9 +46,9 @@ const V = {
           <a href="#/overview" data-jump="#jump-cfg" class="jump">组态↓</a></span>
       </div>
       <div class="master-row">
-        <button class="btn big mode run ${AHU.mode !== 'RUN' ? 'on' : ''}" data-mode="RUN" ${AHU.mode === 'RUN' ? 'disabled' : ''}>启动</button>
+        <button class="btn big mode run ${RUNNING_LIKE ? '' : 'on'}" data-mode="RUN" ${RUNNING_LIKE ? 'disabled' : ''}>启动</button>
         <button class="btn big mode standby" data-mode="STANDBY" ${AHU.mode === 'STANDBY' ? 'disabled' : ''}>值班</button>
-        <button class="btn big mode stop ${AHU.mode === 'RUN' ? 'on' : ''}" data-mode="OFF" ${AHU.mode === 'OFF' ? 'disabled' : ''}>停止</button>
+        <button class="btn big mode stop ${RUNNING_LIKE ? 'on' : ''}" data-mode="OFF" ${AHU.mode === 'OFF' ? 'disabled' : ''}>停止</button>
         <button class="btn big ozone ${V.has('ozone', 'yes') ? 'ready' : ''} ${AHU.mode === 'SANITIZE' ? 'on' : ''}" data-mode="SANITIZE" ${V.has('ozone', 'yes') ? '' : 'disabled'}>臭氧消毒${V.has('ozone', 'yes') ? '' : ' · 未装配'}</button>
         <button class="btn big danger" data-estop>急停</button>
       </div>
