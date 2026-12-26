@@ -364,7 +364,7 @@ const V = {
           <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>1 密闭</b><span>风机停 · 新风/回风/排风全关 · 门禁锁定</span></div>
           <div class="oz-step ${AHU.mode === 'SANITIZE' ? 'on' : ''}"><b>2 发生</b><span>KM-102 投运，浓度升至 ≥20 ppm，维持 60 min</span></div>
           <div class="oz-step ${AHU.mode === 'PURGE' ? 'on' : ''}"><b>3 排残</b><span>新风 100 % + 排风全开 + 风机 50 Hz，30 min</span></div>
-          <div class="oz-step"><b>4 放行</b><span>浓度 &lt;0.1 ppm 持续 5 min，才解除门禁</span></div>
+          <div class="oz-step"><b>4 放行</b><span>浓度 &lt;0.1 ppm 持续 5 min 才解除门禁<span style="color:#fbbf24">（演示层为瞬时判据，固件补计时）</span></span></div>
         </div>
         <div class="note">排残未完成时任何模式切换都会被拦下（E-105）。OZ-101 与 OZ-102 任一失效，按「未达标」处理。</div>
       </div>
@@ -691,11 +691,11 @@ const V = {
         ${V.has('ozone', 'yes') ? '<button class="btn danger" data-mode="SANITIZE">消毒（需二次确认）</button>' : '<div class="note">本机组组态未配臭氧发生器，消毒入口已隐藏。</div>'}
       </div>
       <div class="note">
-        运行 → 停止：先关加湿与冷热阀，延时 30 s 吹扫后停风机。停止 → 运行：先开新风阀，延时 10 s 启风机。
+        运行 → 停止：先关加湿与冷热阀，延时 30 s 吹扫后停风机。停止 → 运行：先开新风阀，延时 10 s 启风机。<span style="color:#fbbf24">（顺序与延时为固件实现，演示层为直接切换）</span>
         防冻开关断开时禁止启动。
       </div>
       <div class="note" style="color:#fca5a5">
-        <b>消毒与运行不可直接切换</b>：必须 运行 → 停止（30 s 吹扫，风机停、风阀全关）→ 消毒。
+        <b>消毒与运行不可直接切换</b>：必须 运行 → 停止（30 s 吹扫，风机停、风阀全关）→ 消毒。<span style="color:#fbbf24">演示层只拦「非停机进消毒」，吹扫计时窗口在固件实现。</span>
         运行中直接点消毒会被拦下，见 §5 转换约束。
       </div>
     </div>
