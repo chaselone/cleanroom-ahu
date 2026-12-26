@@ -1,8 +1,9 @@
 /* ahu_ctrl.ino —— 洁净机组 AHU-01 主程序（ESP32-S3）
 
    本文件只做三件事：初始化、按节拍跑 ioPoll、每秒吐一行状态。
-   状态机 / 联锁 / 报警放在 ctrl.cpp，Web 与 Modbus 放在 net.cpp，两者下一批补。
-   用 __has_include 做软链接：那两个文件还没落地时，本工程照样能编译、能看 IO 自检。
+   状态机 / 联锁 / 报警放在 ctrl.cpp，权限放在 auth.cpp，组态放在 cfg.cpp，
+   Web 与 Modbus 放在 net.cpp。全部用 __has_include 做软链接：
+   缺哪个文件都还能编译，最差退回到「只能看 IO 自检」。
 
    安全：ES-101 急停、FD-101 消防、FRZ-101 防冻、VFD-101-FAULT
    已由安全继电器硬断 KM-101 线圈，MCU 只是旁路显示。本程序崩溃不会让机组失去保护。 */
@@ -13,6 +14,8 @@
 
 #if __has_include("ctrl.h")
   #include "ctrl.h"
+  #include "auth.h"
+  #include "cfg.h"
   #define HAS_CTRL 1
 #else
   #define HAS_CTRL 0
@@ -96,6 +99,10 @@ void setup() {
 
 #if HAS_NET
   mbBegin();          /* 先建寄存器表，再开网口，否则第一帧读到的全是 0 */
+#endif
+#if HAS_NET               /* 组态与权限都落在寄存器区上，没有 mb 就没有落脚处 */
+  cfgBegin();         /* 组态从 NVS 读出，必须在 ctrlBegin 之前：控制逻辑按组态门控 */
+  authBegin();        /* 权限、PIN、会话、审计环 */
   netBegin();
 #endif
 #if HAS_CTRL
@@ -111,6 +118,9 @@ void loop() {
 #if HAS_NET
   mbPoll();           /* 寄存器刷新 + 485 传感器轮询 */
   netPoll();          /* HTTP + Modbus TCP */
+#endif
+#if HAS_CTRL
+  authPoll();         /* 会话倒计时：15 min 无写操作自动降级，防止人走开屏仍挂着工程师 */
 #endif
 #if HAS_CTRL
   ctrlPoll(now);

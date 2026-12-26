@@ -1,5 +1,7 @@
 /* mb.cpp —— Modbus 协议处理 + 寄存器表 + 485 传感器轮询 */
 #include "mb.h"
+#include "auth.h"
+#include "cfg.h"
 #include "io.h"
 #include "sim.h"
 
@@ -21,7 +23,7 @@ static uint16_t hr[MB_HR_SIZE];
    90400~90403 的 0-based 地址是 50399~50402，超出 hr[] 范围，
    映射到 hr[400..403] 这块尾部保留区，免得为四个寄存器把数组开到 5 万。 */
 static const uint16_t AUTH_HR_BASE = 50399;   /* 90400 − 40001 */
-static const uint8_t  AUTH_HR_N    = 4;
+static const uint8_t  AUTH_HR_N    = 100;     /* 90400~90499 全部映射到 slot 400~499 */
 static const uint16_t AUTH_SLOT    = 400;
 
 static int mapHr(uint16_t a) {
@@ -109,8 +111,80 @@ static void refreshRegs() {
   for (uint8_t i = 0; i < DI_COUNT; i++) hr[MB_HR_BASE + 49 + i] = simDiRaw(i);
 }
 
+/* ---------- 写权限（这一层才是真正的门） ----------
+
+   界面里的角色常量只能决定按钮显不显示，谁都拦不住直连 502 的报文。
+   所以每一个写操作在落到寄存器之前都要过这里，不通过直接回 Modbus 异常 01。
+
+   分级：
+     操作员  40306 命令、40314~40316 三个设定值
+     工程师  40320~40322 仿真/强制、40330~40364 仿真值、90413/90414 改 PIN、90450 组态固化
+     任何人  90401 令牌（校验）、90410 登录（试 PIN）、90412 登出
+     只读    其余全部——包括所有反馈、报警、状态
+
+   返回：0 = 允许；1 = 需要登录；2 = 权限不足
+*/
+static uint8_t needRoleFor(uint16_t off) {
+  if (off == MB_HR_BASE + 5) return ROLE_OP;                  /* 40306 命令 */
+  if (off >= MB_HR_BASE + 13 && off <= MB_HR_BASE + 15) return ROLE_OP;  /* 40314~40316 设定值 */
+
+  if (off >= MB_HR_BASE + 19 && off <= MB_HR_BASE + 21) return ROLE_ENG; /* 40320~40322 */
+  if (off >= MB_HR_BASE + 29 && off <  MB_HR_BASE + 29 + AI_COUNT) return ROLE_ENG;
+  if (off >= MB_HR_BASE + 49 && off <  MB_HR_BASE + 49 + DI_COUNT) return ROLE_ENG;
+
+  if (off == 413 || off == 414) return ROLE_ENG;              /* 90413/90414 改 PIN */
+  if (off == 450) return ROLE_ENG;                            /* 90450 组态固化 */
+  if (off >= 421 && off <= 436) return ROLE_ENG;               /* 90421~90436 组态草稿 */
+  if (off == 440 || off == 441) return ROLE_ENG;               /* 能力位图 */
+
+  return 0xFF;                                                /* 只读 */
+}
+
+/* 这些入口自己管权限（登录/令牌/登出），不走 needRoleFor 的通用判定 */
+static bool specialIsEntry(uint16_t off) {
+  return off == 401 || off == 410 || off == 411 || off == 412 || off == 414 || off == 450;
+}
+
+/* 特殊入口：返回 true 表示已处理（不需要再走普通写） */
+static bool specialWrite(uint16_t off, uint16_t v) {
+  if (off == 401) {                 /* HR-90401 令牌 */
+    authPresentToken(v);
+    return true;
+  }
+  if (off == 410) {                 /* HR-90410 登录 */
+    authLogin(v);
+    hr[410] = 0;                    /* 读回恒 0，不把 PIN 留在寄存器里 */
+    return true;
+  }
+  if (off == 411) return true;      /* 90411 剩余秒只读，写无效但不报错 */
+  if (off == 412) {                 /* HR-90412 登出 */
+    if (v) authLogout();
+    hr[412] = 0;
+    return true;
+  }
+  if (off == 414) {                 /* HR-90414 改 PIN：配合 90413 给目标角色 */
+    uint8_t target = (uint8_t)(hr[413] ? hr[413] : ROLE_OP);
+    authSetPin(target, v);
+    hr[414] = 0;
+    hr[413] = 0;
+    return true;
+  }
+  if (off == 450) {                 /* HR-90450 组态固化 */
+    if (v) cfgCommit();
+    hr[450] = 0;
+    return true;
+  }
+  return false;
+}
+
 /* ---------- 写寄存器的副作用 ---------- */
 static void onHrWrite(uint16_t offset, uint16_t v) {
+  if (specialWrite(offset, v)) return;
+
+  uint8_t need = needRoleFor(offset);
+  if (need == 0xFF) return;                     /* 只读寄存器：静默忽略，不回错（见下方说明） */
+  if (!authAllow(need)) return;                 /* 未登录或权限不足：丢弃 */
+
   /* 仿真表：写进 sim */
   if (offset >= MB_HR_BASE + 29 && offset < MB_HR_BASE + 29 + AI_COUNT) {
     simPutAiRaw(offset - (MB_HR_BASE + 29), v);
@@ -220,6 +294,11 @@ uint8_t mbHandlePdu(const uint8_t* pdu, uint8_t len, uint8_t* resp) {
       uint16_t val = (pdu[3] << 8) | pdu[4];
       int off = mapHr(addr);
       if (off < 0) return exc(0x02);
+      /* 需要写入权限的寄存器，权限不够直接回异常，让主站看得见"被拒"而不是以为写成功 */
+      if (needRoleFor((uint16_t)off) == 0xFF && !specialIsEntry((uint16_t)off))
+        return exc(0x02);                       /* 只读寄存器：必须让主站知道写不进去 */
+      if (needRoleFor((uint16_t)off) != 0xFF && !specialIsEntry((uint16_t)off)
+          && !authAllow(needRoleFor((uint16_t)off))) return exc(0x01);
       onHrWrite((uint16_t)off, val);
       memcpy(resp, pdu, 5);
       return 5;
@@ -243,8 +322,13 @@ uint8_t mbHandlePdu(const uint8_t* pdu, uint8_t len, uint8_t* resp) {
       uint16_t start = (pdu[1] << 8) | pdu[2];
       uint16_t count = (pdu[3] << 8) | pdu[4];
       if (count == 0) return exc(0x02);
-      for (uint16_t i = 0; i < count; i++)
-        if (mapHr(start + i) < 0) return exc(0x02);
+      for (uint16_t i = 0; i < count; i++) {
+        int o = mapHr(start + i);
+        if (o < 0) return exc(0x02);
+        if (needRoleFor((uint16_t)o) == 0xFF && !specialIsEntry((uint16_t)o)) return exc(0x02);
+        if (needRoleFor((uint16_t)o) != 0xFF && !specialIsEntry((uint16_t)o)
+            && !authAllow(needRoleFor((uint16_t)o))) return exc(0x01);
+      }
       for (uint16_t i = 0; i < count; i++) {
         uint16_t v = (pdu[6 + i * 2] << 8) | pdu[7 + i * 2];
         onHrWrite(mapHr(start + i), v);

@@ -1,5 +1,7 @@
 /* ctrl.cpp —— 状态机 / 联锁 / 报警 / 调节回路 */
 #include "ctrl.h"
+#include "auth.h"
+#include "cfg.h"
 #include "io.h"
 #include "sim.h"
 #include "mb.h"
@@ -121,6 +123,9 @@ static void zeroModulating() {
   iT = iRH = 0;
 }
 
+/* 全部执行器断电：风机、臭氧、电再热三级、加湿电动阀、声光。
+   电再热三级 64.5 kW 必须在这里清——故障态如果不切电再热，
+   风停了还在加热，盘管干烧是真实的起火风险。 */
 static void allOff() {
   zeroModulating();
   cmdFan(0);
@@ -138,6 +143,7 @@ static bool  doorOpen = false;     /* 检修门开 */
 static bool  waterFlow = false;    /* 冷冻水有流 */
 static bool  steamOk = true;       /* 蒸汽压力够 */
 static bool  chwCold = true;       /* 冷冻水真的在制冷 */
+static bool  e101Hold = false;     /* 启动超时导致的 E-101，需要显式清（否则 active 永真，故障态退不出） */
 
 static void readInputs() {
   fire      = DI(DI_FD101);
@@ -159,9 +165,21 @@ static void readInputs() {
   chwCold = waterFlow && (!isnan(tw) ? (tw <= 13.0f) : false);
 }
 
-/* 安全链动作：返回 true 表示已强制接管，本拍不再跑状态机 */
+/* 安全链动作：返回 true 表示已强制接管，本拍不再跑控制逻辑。
+
+   顺序与理由（wb 审查 §1 的修正）：
+     消防 → 防冻 → 急停 → 风机故障。
+   防冻排在急停之前，是因为急停的 allOff() 会把热水阀归零；盘管已经 <2 ℃ 时
+   再断热水，冻裂是物理损坏。是否违背急停语义？不违背——急停要求的是「不再
+   输出动力、不再加热、不再加湿、臭氧停」，而热水阀在防冻工况下是**保护性**输出：
+   它靠市政热水自然循环保住盘管，不产生高温。这一点在对照表 §3 单独写明。
+   风机故障也移进本函数并排在最后，避免 evaluateAlarms() 里的 zeroModulating()
+   把防冻给出的 TV102=100 抹掉（L-08 的真因就在这里）。
+
+   命中后 ctrlPoll 会跳过状态机与联锁后处理，只保留报警求值，所以这里的输出
+   不会被后置逻辑改写。 */
 static bool safetyChain() {
-  /* 消防最高：停机、关新风回风、开排风（L-23） */
+  /* ---- 消防最高：停机、关新风回风、开排风（L-23） ---- */
   if (fire) {
     raise(alarmIndexOf("E-103"));
     allOff();
@@ -169,33 +187,60 @@ static bool safetyChain() {
     state = ST_FAULT; phase = PH_IDLE;
     return true;
   }
+  if (alAct[alarmIndexOf("E-103")]) clearAct(alarmIndexOf("E-103"));
 
-  /* L-24 现场急停：全停。若正在消毒，必须转排残，不许直接回停机（L-25） */
-  if (estop) {
-    allOff();
-    if (state == ST_SANITIZE) enter(ST_PURGE);   /* L-25：残臭氧必须进排残，不许直接回停机 */
-    return true;
-  }
-
-  /* 防冻：不停热水阀、关新风、风机延时 60 s 再停、转 FAULT（L-07）
-     防冻优先于风机故障（L-08）——两条同时成立时热水阀不得被关断 */
+  /* ---- 防冻（L-07）：保热水阀、关表冷与新风、停加湿与电再热、延时 60 s 停风机 ---- */
   if (freeze) {
     raise(alarmIndexOf("E-102"));
     AO(AO_TV101, 0);                       /* 关表冷，别继续冻 */
     AO(AO_TV102, 100);                     /* 热水全开，死也不关 */
-    AO(AO_HV101, 0);
+    AO(AO_HV101, 0);                       /* 停加湿，冷风+湿更危险 */
     AO(AO_FV101, 0);                       /* 关新风，减少冷风进盘管 */
+    DO(DO_KM102, false);                   /* 臭氧停（wb 未提，自查补：消毒中防冻会继续投臭氧） */
+    DO(DO_KM103, false); DO(DO_KM104, false); DO(DO_KM105, false);  /* 电再热停 */
+    DO(DO_YV101, false); DO(DO_YV102, false);
     freezeT++;
     if (freezeT >= 60 || state != ST_RUN) { cmdFan(0); DO(DO_KM101, false); }
     state = ST_FAULT; phase = PH_IDLE;
     return true;
   }
   freezeT = 0;
+  if (alAct[alarmIndexOf("E-102")]) clearAct(alarmIndexOf("E-102"));
+
+  /* ---- 现场急停（L-24） ---- */
+  if (estop) {
+    allOff();
+    if (state == ST_SANITIZE) {
+      enter(ST_PURGE);                     /* L-25：残臭氧不许直接回停机 */
+    } else if (state == ST_PURGE || state == ST_FAULT) {
+      /* 排残不能被急停取消（否则残气留在房里）；故障态保持，等复位 */
+    } else {
+      /* wb §5：原来这里不改 state/phase，启动或吹扫到一半被急停，
+         释放后 stepStart/stepStop 会从冻结的 phaseT 续跑，跳过剩余计时直接
+         合风机。改为落到停机空闲态，释放后必须人工重新启动。 */
+      state = ST_OFF; phase = PH_IDLE; phaseT = 0;
+    }
+    return true;
+  }
+
+  /* ---- 风机故障接点（L-09），3 拍去抖，排在防冻之后（L-08） ---- */
+  if (vfdFault) {
+    if (vfdFaultT < 10) vfdFaultT++;
+    if (vfdFaultT >= VFD_FAULT_DEBOUNCE) {
+      raise(alarmIndexOf("E-101"));
+      zeroModulating();
+      DO(DO_KM102, false);
+      DO(DO_KM103, false); DO(DO_KM104, false); DO(DO_KM105, false);
+      state = ST_FAULT; phase = PH_IDLE;
+      return true;
+    }
+  } else vfdFaultT = 0;
 
   return false;
 }
 
 /* ================= 状态机 ================= */
+static void enter(uint8_t s);      /* 前置声明：安全链里有几处要切态 */
 static void enter(uint8_t s) {
   if (s == state) return;
   state = s;
@@ -229,6 +274,9 @@ static void enter(uint8_t s) {
       phase = PH_IDLE;
       zeroModulating();
       DO(DO_KM102, false);          /* 臭氧无论如何先停 */
+      DO(DO_KM103, false); DO(DO_KM104, false); DO(DO_KM105, false);  /* 电再热三级全切 */
+      DO(DO_YV101, false); DO(DO_YV102, false);
+      e101Hold = false;
       break;
   }
 }
@@ -243,10 +291,11 @@ static void stepStart() {
       break;
     case PH_START_FAN: {
       vfdFbT++;
-      if (DI(DI_VFD_FB)) { phase = PH_RUN_OK; phaseT = 0; vfdFbT = 0; clearAct(alarmIndexOf("E-601")); }
+      if (DI(DI_VFD_FB)) { phase = PH_RUN_OK; phaseT = 0; vfdFbT = 0; clearAct(alarmIndexOf("E-601")); e101Hold = false; }
       else if (vfdFbT >= VFD_FB_TIMEOUT_S) {
         raise(alarmIndexOf("E-601"));
         raise(alarmIndexOf("E-101"));
+        e101Hold = true;                 /* 由 evaluateAlarms 统一按「条件是否还在」撤 active */
         enter(ST_FAULT);
       }
       break;
@@ -255,7 +304,16 @@ static void stepStart() {
   }
 }
 
-/* 停止顺序：关调节阀 2 s → 吹扫 30 s → 停风机 → 关阀 */
+/* 受控停机入口。
+   为什么不能直接 enter(ST_OFF)：enter 里 allOff() 会立刻停风机，
+   吹扫就没了。停机必须保留风机把盘管残余湿气带走，所以这里只切状态与相位，
+   风机由 stepStop 按 PH_STOP_PURGE 显式维持。这是有意为之，不是绕过。 */
+static void startStop() {
+  state = ST_OFF; phase = PH_STOP_VALVE; phaseT = 0;
+  iT = iRH = 0;
+}
+
+/* 停止顺序：关调节阀 2 s → 吹扫 30 s（风机保持 43 Hz）→ 停风机 → 关阀 */
 static void stepStop() {
   phaseT++;
   switch (phase) {
@@ -265,6 +323,10 @@ static void stepStop() {
       break;
     case PH_STOP_PURGE:
       zeroModulating();
+      /* 吹扫必须真有风。原来依赖「上一态是运行、43 Hz 还没被改」这种巧合，
+         从值班停机或急停后就不成立，所以每拍显式给。 */
+      DO(DO_KM101, true); cmdFan(43.0f);
+      DO(DO_KM102, false); DO(DO_KM103, false); DO(DO_KM104, false); DO(DO_KM105, false);
       if (phaseT >= 30) { phase = PH_STOP_FAN; phaseT = 0; DO(DO_KM101, false); cmdFan(0); }
       break;
     case PH_STOP_FAN:
@@ -284,11 +346,12 @@ static void stepSanitize() {
   phaseT++;
   if (phase == PH_SAN_CLOSE) {
     DO(DO_KM102, false);            /* 阀没关严之前绝不投臭氧（L-16） */
+    DO(DO_KM103, false); DO(DO_KM104, false); DO(DO_KM105, false);  /* 密闭期间不许加热 */
     cmdFan(0); DO(DO_KM101, false);
     AO(AO_FV101, 0); AO(AO_FV102, 0); AO(AO_FV103, 0);
     zeroModulating();
     bool sealed = posOf(AO_FV101) == 0 && posOf(AO_FV102) == 0 && posOf(AO_FV103) == 0 && AOState(AO_VFD101) < 1.0f;
-    if (sealed) { phase = PH_SAN_GAS; phaseT = 0; sanRemain = 3600; }
+    if (sealed) { phase = PH_SAN_GAS; phaseT = 0; sanRemain = 3600; clearAct(alarmIndexOf("E-110")); }
     else if (phaseT > 60) {
       raise(alarmIndexOf("E-110"));
       enter(ST_FAULT);
@@ -304,8 +367,21 @@ static void stepSanitize() {
 }
 
 /* 排残：新风全开 + 排风全开 + 风机 50 Hz（L-18） */
+/* 排残完成判据（L-18/L-19/L-20/L-21 统一口径）：
+   计划 30 min 走完 **且** 实测连续 OZ_CONFIRM_S 达标 **且** 冗余开关不报警。
+   断线一律不达标。stepPurge 与「用户按停止」共用这一个函数，避免两处判据不一致
+   （wb §2 指出的：手动停止缺 purgeRemain==0，能绕过 30 min 计划排残）。 */
+static bool purgeReady() {
+  if (purgeRemain > 0) return false;
+  float oz = AI(AI_OZ101);
+  if (isnan(oz) || oz >= 0.1f) return false;
+  if (DI(DI_OZ102)) return false;
+  return ozOkT >= OZ_CONFIRM_S;
+}
+
 static void stepPurge() {
   DO(DO_KM102, false);
+  DO(DO_KM103, false); DO(DO_KM104, false); DO(DO_KM105, false);  /* 排残期间不许加热 */
   AO(AO_FV101, 100); AO(AO_FV103, 100); AO(AO_FV102, 0);
   DO(DO_KM101, true); cmdFan(50.0f);
   zeroModulating();
@@ -325,7 +401,7 @@ static void stepPurge() {
   }
   {
     purgeOver++;
-    if (ozOkT >= OZ_CONFIRM_S) {
+    if (purgeReady()) {
       clearAct(alarmIndexOf("E-105"));
       enter(ST_STANDBY);
       return;
@@ -360,10 +436,12 @@ static void loopTemp() {
     if (shortfall > 2.0f) lvl = 2;
     if (shortfall > 3.5f) lvl = 3;
   }
+  if (!cfgHas(CAP_REHEAT)) { DO(DO_KM103, false); DO(DO_KM104, false); DO(DO_KM105, false); return; }
   DO(DO_KM103, lvl >= 1); DO(DO_KM104, lvl >= 2); DO(DO_KM105, lvl >= 3);
 }
 
 static void loopHumid() {
+  if (!cfgHas(CAP_STEAM_HUM)) { AO(AO_HV101, 0); iRH = 0; return; }   /* 没配蒸汽加湿就别给阀 */
   float pv = AI(AI_HT102);
   if (isnan(pv)) { AO(AO_HV101, 0); iRH = 0; return; }
   float e = spRH - pv;
@@ -375,6 +453,7 @@ static void loopHumid() {
 }
 
 static void loopDP() {
+  if (!cfgHas(CAP_ZONE_DP)) return;                                  /* 没配分区压差就不动风阀 */
   float pv = AI(AI_PDT101);
   if (isnan(pv)) return;                 /* 压差断线：保持当前阀位，不动 */
   float e = spDP - pv;
@@ -392,6 +471,21 @@ static void interlockAfterControl() {
   float hum  = AOState(AO_HV101);
   bool fanOn = DOState(DO_KM101);
 
+  /* L-31 冷源不可用：断流或回水温度高 → 表冷归零（只在运行态判）
+     wb §3：这条必须排在 L-01 之前。否则 cool>heat 且冷源失效时，
+     L-01 先按「保留大的」把热水阀关掉，L-31 再把表冷阀关掉，两阀全关，
+     本来该保留的热侧被误杀。 */
+  if (state == ST_RUN || state == ST_STANDBY) {
+    if (!chwCold) {
+      if (chwBadT < 600) chwBadT++;
+      if (chwBadT >= 60) {
+        if (cool > 0) { AO(AO_TV101, 0); cool = 0; }
+        iT = 0;                 /* 冷源恢复瞬间不许带着饱和积分冲满开度 */
+        raise(alarmIndexOf("E-106"));
+      }
+    } else { chwBadT = 0; clearAct(alarmIndexOf("E-106")); }
+  }
+
   /* L-01 冷热互斥：非除湿工况不许两阀同时 >2 % */
   if (cool > 2.0f && heat > 2.0f) {
     if (cool > heat) { AO(AO_TV102, 0); heat = 0; }
@@ -406,14 +500,6 @@ static void interlockAfterControl() {
 
   /* L-04 风机停禁加湿 */
   if (!fanOn && hum > 0) { AO(AO_HV101, 0); hum = 0; }
-
-  /* L-31 冷源不可用：断流或回水温度高 → 表冷归零（只在运行态判） */
-  if (state == ST_RUN || state == ST_STANDBY) {
-    if (!chwCold) {
-      if (chwBadT < 600) chwBadT++;
-      if (chwBadT >= 60) { if (cool > 0) AO(AO_TV101, 0); raise(alarmIndexOf("E-106")); }
-    } else { chwBadT = 0; clearAct(alarmIndexOf("E-106")); }
-  }
 
   /* L-36 蒸汽未就绪禁加湿：持续 10 s */
   if (!steamOk) {
@@ -436,13 +522,16 @@ static void evaluateAlarms() {
   }
   if (anyBroken) raise(alarmIndexOf("E-304")); else clearAct(alarmIndexOf("E-304"));
 
-  /* 温度/湿度/压差超限 */
+  /* 温度/湿度超限：只在运行与值班态判。
+     消毒、排残、故障态风机是停的，送风温度必然偏离设定，
+     那不算故障，在那里报等于天天误报，把真报警淹掉。 */
+  bool regulate = (state == ST_RUN || state == ST_STANDBY);
   float st = AI(AI_ST102);
-  if (!isnan(st) && fabs(st - spTemp) > 3.0f) raise(alarmIndexOf("E-202"));
+  if (regulate && !isnan(st) && fabs(st - spTemp) > 3.0f) raise(alarmIndexOf("E-202"));
   else clearAct(alarmIndexOf("E-202"));
 
   float rh = AI(AI_HT102);
-  if (!isnan(rh) && fabs(rh - spRH) > 10.0f) raise(alarmIndexOf("E-303"));
+  if (regulate && !isnan(rh) && fabs(rh - spRH) > 10.0f) raise(alarmIndexOf("E-303"));
   else clearAct(alarmIndexOf("E-303"));
 
   float dp = AI(AI_PDT101);
@@ -469,15 +558,12 @@ static void evaluateAlarms() {
   /* L-22 检修门（禁启动的拦截在 handleCommand，这里只报警） */
   if (doorOpen) raise(alarmIndexOf("E-401")); else clearAct(alarmIndexOf("E-401"));
 
-  /* E-101 变频器故障接点：3 拍去抖 */
-  if (vfdFault) {
-    if (vfdFaultT < 10) vfdFaultT++;
-    if (vfdFaultT >= VFD_FAULT_DEBOUNCE) {
-      raise(alarmIndexOf("E-101"));
-      zeroModulating();
-      enter(ST_FAULT);
-    }
-  } else vfdFaultT = 0;
+  /* E-101 送风机故障：接点故障或启动超时，两者任一成立即 active，
+     都不成立就撤 active（锁存仍留，由人工复位清）。
+     wb §4 指出的根因：这条原来只有 raise 没有 clearAct，
+     active 永真 → 复位判据 anyLive 恒为假不过 → 故障态永远退不回停机。 */
+  bool e101 = (vfdFault && vfdFaultT >= VFD_FAULT_DEBOUNCE) || e101Hold;
+  if (e101) raise(alarmIndexOf("E-101")); else clearAct(alarmIndexOf("E-101"));
 
   /* 综合故障灯 + 声光：任一 level 1 或未确认的报警 */
   bool anyAlarm = false, urgent = false;
@@ -505,11 +591,10 @@ static void handleCommand() {
     case 2:   /* 停机（受控退出） */
       if (state == ST_SANITIZE) { DO(DO_KM102, false); enter(ST_PURGE); }      /* 立即关臭氧转排残 */
       else if (state == ST_PURGE) {
-        /* 只有实测达标才真停；不达标继续排残（L-20/L-19） */
-        float oz = AI(AI_OZ101);
-        if (!isnan(oz) && oz < 0.1f && ozOkT >= OZ_CONFIRM_S && !DI(DI_OZ102)) enter(ST_STANDBY);
+        /* 与 stepPurge 共用 purgeReady()：30 min 计划 + 连续达标 + 冗余不报警，缺一不可 */
+        if (purgeReady()) enter(ST_STANDBY);
       }
-      else if (state == ST_RUN) { state = ST_OFF; phase = PH_STOP_VALVE; phaseT = 0; }  /* 走 30 s 吹扫再停 */
+      else if (state == ST_RUN) { startStop(); }        /* 受控停机：保留风机走 30 s 吹扫 */
       else if (state == ST_STANDBY) { enter(ST_OFF); }
       break;
     /* L-17 消毒期、L-19 排残期：除停机键外一律拒绝（下面的 case 已经按状态互斥，
@@ -517,16 +602,23 @@ static void handleCommand() {
     case 3:   /* 值班 */
       if (state == ST_OFF || state == ST_RUN) enter(ST_STANDBY);
       break;
-    case 4:   /* 消毒：只能从停机进（L-15） */
-      if (state == ST_OFF) enter(ST_SANITIZE);
+    case 4:   /* 消毒：只能从停机进（L-15），且该机组必须配了臭氧 */
+      if (state == ST_OFF && cfgHas(CAP_OZONE)) enter(ST_SANITIZE);
       break;
     case 5:   /* 复位 */
+      clearAct(alarmIndexOf("E-501"));     /* 断电恢复提示是一次性事件，条件不会自己消失，复位时清 */
       alarmResetAll();
       if (state == ST_FAULT) {
+        /* 只有「条件确实都不在了」才允许退出故障态。
+           各条报警的 active 已由 safetyChain / evaluateAlarms 按实际条件维护，
+           这里只做一次汇总判断。 */
         bool anyLive = false;
         for (uint8_t i = 0; i < ALARM_N; i++) if (alAct[i]) anyLive = true;
         if (!anyLive) { enter(ST_OFF); }
       }
+      break;
+    case 6:   /* 确认报警（消除声光，不改锁存） */
+      alarmAckAll();
       break;
     default: break;
   }
@@ -565,19 +657,24 @@ void ctrlPoll(uint32_t now) {
   loadSetpoints();
   handleCommand();
 
-  if (!safetyChain()) {
+  bool forced = safetyChain();
+  if (!forced) {
     switch (state) {
       case ST_RUN:      stepStart();   if (state == ST_RUN && phase == PH_RUN_OK) { loopTemp(); loopHumid(); loopDP(); } break;
       case ST_OFF:      if (phase != PH_IDLE) stepStop(); else allOff(); break;
       case ST_STANDBY:  AO(AO_FV101, 30); AO(AO_FV102, 60); AO(AO_FV103, 20); cmdFan(25.0f); DO(DO_KM101, true); break;
       case ST_SANITIZE: stepSanitize(); break;
       case ST_PURGE:    stepPurge();    break;
-      case ST_FAULT:    zeroModulating(); DO(DO_KM102, false); break;
+      case ST_FAULT:    zeroModulating();
+                        DO(DO_KM102, false);
+                        DO(DO_KM103, false); DO(DO_KM104, false); DO(DO_KM105, false);
+                        DO(DO_YV101, false); DO(DO_YV102, false);
+                        break;
     }
+    interlockAfterControl();     /* 只在没被安全链接管时做工艺联锁 */
   }
 
-  interlockAfterControl();
-  evaluateAlarms();
+  evaluateAlarms();              /* 报警求值必须每拍跑，安全链命中时也要亮灯 */
 
   /* 回写 Modbus：状态、季节、报警字、未确认数 */
   mbSetStatus(state, season);
@@ -591,6 +688,7 @@ void ctrlPoll(uint32_t now) {
   mbSetAlarmWords(w1, w2, un);
 
   rtcState = state;
+  cfgSetState(state);              /* 组态只能在停机态固化，cfgCommit 用这个判 */
 }
 
 uint8_t ctrlState()      { return state; }
