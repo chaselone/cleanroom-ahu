@@ -1170,7 +1170,7 @@ function fmtOzone() {
 )ahuhmi";
 static const uint32_t HMI_DATA_JS_LEN = sizeof(HMI_DATA_JS) - 1;
 
-/* js/config.js · 55059 B */
+/* js/config.js · 55328 B */
 static const char HMI_CONFIG_JS[] PROGMEM = R"ahuhmi(/* 组态层：机型与冷热源可选，选定后自动算出点位增量、联锁增删、通讯对接与施工步骤
    设计原则：任何选项都不能"选了就完"，必须同时给出 ①怎么接线 ②用什么协议 ③失去什么保护 */
 
@@ -1278,13 +1278,13 @@ const CONFIG_SCHEMA = [
     options: [
       {
         id: 'clean_steam', label: '纯蒸汽（洁净蒸汽）', default: true,
-        points: { AI: 1, AO: 1, DI: 2, DO: 0 },
-        pointList: ['SG-101 发生器就绪 DI', 'SG-102 发生器故障 DI', 'PT-201 蒸汽压力 AI（显示用）', 'HV-101 蒸汽阀 AO'],
+        points: { AI: 1, AO: 1, DI: 0, DO: 0 },
+        pointList: ['SG-101 蒸汽压力 AI（AI-18）', 'HV-101 蒸汽阀 AO', 'YV-101 加湿器电动阀'],
         signal: '蒸汽调节阀 0~10 V；蒸汽压力 4~20 mA',
         wire: '蒸汽管必须不锈钢、保温、加过滤器与疏水；喷管插入深度按风管尺寸定',
         interlock: { on: ['L-36 蒸汽压力不足禁加湿'], off: [] },
         comm: '无通讯需求；压力变送器 4~20 mA 直进 AI',
-        risk: '蒸汽带水会打湿滤袋并滋生细菌；压力低于 0.25 MPa 必须停加湿',
+        risk: '蒸汽带水会打湿滤袋并滋生细菌；压力低于 0.2 MPa 必须停加湿',
         step: ['确认蒸汽品质（无添加剂、电导率合格）', '装疏水阀与过滤器', '喷管前后各留 1.5 m 直管段', '调试时观察是否有白雾带水']
       },
       {
@@ -1327,9 +1327,9 @@ const CONFIG_SCHEMA = [
     options: [
       {
         id: 'electric', label: '电再热 64.5 kW（3 级）', default: true,
-        points: { AI: 1, AO: 0, DI: 1, DO: 3 },
-        pointList: ['TT-206 再热后温度 AI', 'TS-201 再热超温保护开关 DI', 'KM-103~105 DO×3'],
-        signal: '分级接触器 DO；超温开关硬串',
+        points: { AI: 1, AO: 0, DI: 0, DO: 3 },
+        pointList: ['SPT-101 盘管后温度 AI（AI-12，再热后温度同点）', 'KM-103~105 再热分级 DO×3'],
+        signal: '分级接触器 DO；超温开关现场温控器硬串接触器线圈',
         wire: '同上电加热要求：无风禁加热、超温硬串、分级延时',
         interlock: { on: ['L-33 再热与除湿绑定', 'R-14 无风禁加热', 'R-15 超温断加热'], off: [] },
         comm: '无',
@@ -1339,7 +1339,7 @@ const CONFIG_SCHEMA = [
       {
         id: 'hp_cond', label: '热泵冷凝热回收（现场已否决）',
         points: { AI: 2, AO: 1, DI: 1, DO: 0 },
-        pointList: ['TT-206 冷凝侧供水 AI', 'TT-207 再热后温度 AI', 'TV-104 三通阀 AO', '板换水流开关 DI'],
+        pointList: ['（未实施）冷凝侧供水温度 AI', '（未实施）再热后温度 AI', 'TV-104 三通阀 AO', '板换水流开关 DI'],
         signal: '三通阀 0~10 V 调节再热量；冷凝侧水温 4~20 mA',
         wire: '加热泵冷凝侧板换 + 三通阀，与冷冻水系统并联；两路水必须各自装止回阀',
         interlock: { on: ['L-33 再热与除湿绑定', 'R-18 冷凝热不足切电再热'], off: [] },
@@ -1594,8 +1594,8 @@ const CONFIG_SCHEMA = [
       {
         id: 'yes', label: '有（发生器 + 双测点）', default: true,
         points: { AI: 1, AO: 0, DI: 2, DO: 1 },
-        pointList: ['OZ-101 浓度 AI', 'OZ-102 冗余开关 DI', 'KM-102 发生器启停', 'OZ-103 发生器故障 DI'],
-        signal: '浓度 4~20 mA；发生器启停 DO；故障干接点',
+        pointList: ['OZ-101 浓度 AI（AI-13）', 'OZ-102 冗余开关 DI（DI-08）', 'KM-102 发生器启停 DO（DO-07）'],
+        signal: '浓度 4~20 mA；发生器启停 DO',
         wire: '臭氧管必须耐臭氧材料（PTFE/316L），电气与风管分离',
         interlock: { on: ['L-15 消毒前置停机', 'L-16 密闭联锁', 'L-17 消毒禁切', 'L-18 排残', 'L-19 排残禁切', 'L-20 放行判据', 'L-21 测点失效'], off: [] },
         comm: '无',
@@ -1854,13 +1854,13 @@ function optionOf(key, id) {
    ① 位号是唯一单位，同一台设备只算一次；② 位号类型冲突当场报"撞号"；
    ③ 声明数字与位号清单不一致时，以位号清单为准并列出差额。 */
 const BASE_TAGS = {
-  AI: ['TT-101', 'HT-104', 'TT-102', 'HT-102', 'PDT-101', 'PT-101'],
+  AI: ['ST-101', 'HT-101', 'ST-102', 'HT-102', 'PDT-101', 'PT-101'],
   AO: ['TV-101', 'TV-102', 'HV-101', 'FV-101', 'FV-102', 'FV-103', 'VFD-101'],
   DI: ['ES-101', 'LS-101', 'FD-101', 'VFD-101-FB', 'VFD-101-FAULT'],
   DO: ['KM-101', 'HA-101', 'KM-102']
 };
 const BASE_NAMES = {
-  'TT-101': '送风温度', 'HT-104': '送风湿度', 'TT-102': '回风温度', 'HT-102': '回风湿度',
+  'ST-101': '新风温度', 'HT-101': '新风温湿度', 'ST-102': '送风温度', 'HT-102': '送风/回风温湿度',
   'PDT-101': '房间压差', 'PT-101': '送风静压',
   'TV-101': '表冷阀', 'TV-102': '加热阀', 'HV-101': '加湿阀', 'FV-101': '新风阀',
   'FV-102': '回风阀', 'FV-103': '排风阀', 'VFD-101': '风机频率给定',
@@ -1876,18 +1876,20 @@ function parsePointItem(str) {
   const qtyM = String(str).match(/×(\d+)/);
   const qty = qtyM ? parseInt(qtyM[1], 10) : 1;
   const tags = [];
-  const re = /([A-Z]{2,4})-(\d{3})(?:~(\d{3}))?/g;
+  /* 位号允许三段：VFD-101-FB、ACS-101-LK、CH-01-RUN、HP-01-MODE。
+     以前只吃到两段，VFD-101-FB 会被截成 VFD-101，和频率给定 AO 撞号并报类型冲突。 */
+  const re = /([A-Z]{2,4})-(\d{2,3})(?:~(\d{3}))?(?:-([A-Z]{2,10}))?/g;
   let m;
   while ((m = re.exec(String(str)))) {
     const pre = m[1];
+    if (/^(AI|AO|DI|DO)$/.test(pre)) continue;   /* "AI-18" 这类是类型标记，不是位号 */
+    const w = m[2].length;
     if (m[3]) {
       const a = parseInt(m[2], 10), b = parseInt(m[3], 10);
-      for (let i = a; i <= b; i++) tags.push(`${pre}-${String(i).padStart(3, '0')}`);
+      for (let i = a; i <= b; i++) tags.push(`${pre}-${String(i).padStart(w, '0')}${m[4] ? '-' + m[4] : ''}`);
     } else {
-      tags.push(`${pre}-${m[2]}`);
+      tags.push(`${pre}-${m[2]}${m[4] ? '-' + m[4] : ''}`);
     }
-    const suf = String(str).match(new RegExp(m[0] + '([A-Z]{2,8})'));
-    if (suf && /FB|FAULT|ALL|RUN/.test(suf[1])) tags[tags.length - 1] += suf[1];
   }
   return { tags, type, qty };
 }
@@ -2640,7 +2642,7 @@ const V = {
 
     <!--SPLIT-->
     <div class="grid g4 four-kpi">
-      <div class="card">${C.kpi('送风温度', p.supplyTemp.toFixed(1), '℃', 'TT-101 · 设定 ' + AHU.sp.temp)}</div>
+      <div class="card">${C.kpi('送风温度', p.supplyTemp.toFixed(1), '℃', 'ST-102 · 设定 ' + AHU.sp.temp)}</div>
       <div class="card">${C.kpi('送风湿度', p.supplyRH.toFixed(1), '%RH', 'HT-101 · 设定 ' + AHU.sp.rh)}</div>
       <div class="card">${C.kpi('盘管后温度', p.coilTemp.toFixed(1), '℃', 'SPT-101 · 防冻 ≤2 ℃ 动作')}</div>
       <div class="card">${C.kpi('送风静压', p.staticP, 'Pa', 'PT-101')}</div>
@@ -4098,4 +4100,4 @@ setInterval(() => {
 )ahuhmi";
 static const uint32_t HMI_APP_JS_LEN = sizeof(HMI_APP_JS) - 1;
 
-/* 合计 233870 B */
+/* 合计 234139 B */

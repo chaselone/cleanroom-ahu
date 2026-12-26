@@ -397,7 +397,7 @@ const V = {
 
     <!--SPLIT-->
     <div class="grid g4 four-kpi">
-      <div class="card">${C.kpi('送风温度', p.supplyTemp.toFixed(1), '℃', 'TT-101 · 设定 ' + AHU.sp.temp)}</div>
+      <div class="card">${C.kpi('送风温度', p.supplyTemp.toFixed(1), '℃', 'ST-102 · 设定 ' + AHU.sp.temp)}</div>
       <div class="card">${C.kpi('送风湿度', p.supplyRH.toFixed(1), '%RH', 'HT-101 · 设定 ' + AHU.sp.rh)}</div>
       <div class="card">${C.kpi('盘管后温度', p.coilTemp.toFixed(1), '℃', 'SPT-101 · 防冻 ≤2 ℃ 动作')}</div>
       <div class="card">${C.kpi('送风静压', p.staticP, 'Pa', 'PT-101')}</div>
