@@ -22,12 +22,12 @@
 
    会话：
      登录只认 PIN（写 HR-90410 尝试）。成功后固件生成 16 bit 随机令牌写入 HR-90401，
-     角色写入 HR-90400，剩余秒数写入 HR-90411。之后每次写受保护寄存器都要先写
-     HR-90401 = 该令牌；同一会话内不必反复写，固件记住。
+     角色写入 HR-90400，剩余秒数写入 HR-90411。受保护写之前先把令牌写到 HR-90401，
+     固件比对通过才放行。
 
-   **诚实的边界**：4~6 位 PIN 挡的是"现场人员顺手乱改"和"手机连上就能改组态"，
-     挡不住一个能长期占着 502 端口暴力试 PIN 的攻击者。真正的隔离靠网段
-     （控制器只在机组内网、BMS 单向只读）。这一点写在 firmware/README 里。
+   **诚实的边界**：Modbus 是无连接协议，令牌寄存器可读，这套机制挡不住能长期
+     占着 502 端口读寄存器、试令牌的攻击者；4 位 PIN 挡的是现场人员顺手乱改，
+     真正的隔离靠网段（控制器只在机组内网、BMS 单向只读）。这一点写在 README 里。
      15 min 无任何受保护写操作即失效，角色回 0、令牌清零——屏放在现场，人可以走开。
 
    PIN 存 NVS，不存明文（FNV-1a 32 + 固定盐）。物理接触能刷固件的人本来就能绕过一切，
@@ -42,6 +42,8 @@
 #define ROLE_ENG  2
 
 #define AUTH_SESSION_S   900      /* 15 min 无操作失效 */
+#define AUTH_FAIL_LOCK_N  5       /* 连续 5 次错误令牌/PIN 后临时锁定 */
+#define AUTH_FAIL_LOCK_MS 60000   /* 锁定 60 s */
 #define AUTH_PIN_OP_DEF  1111     /* 首次上电写入 NVS 的默认操作员 PIN */
 #define AUTH_PIN_ENG_DEF 2222     /* 默认工程师 PIN，投产前必须改 */
 
@@ -79,7 +81,10 @@ void    authTouch();                     /* 续期（authAllow 内部已调，�
 #define AUD_LOGOUT     8
 #define AUD_PIN        9
 #define AUD_DENIED    10
+#define AUD_TAKEOVER  11   /* 已有会话被新登录覆盖（单会话模型） */
+#define AUD_LOCK      12   /* 连续失败触发临时锁定 */
 
 void     authAudit(uint8_t ev, uint8_t role);
+void     authAuditThrottled(uint8_t ev, uint8_t role);
 /* 读第 i 条（0 = 最新）：返 0 = 空；否则返回事件码，并在 out 里填 [秒低16, 角色] */
 uint8_t  authAuditGet(uint8_t i, uint16_t* tLow, uint16_t* role);

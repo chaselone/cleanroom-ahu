@@ -56,3 +56,16 @@ bool     cfgLocked();                      /* true = 当前不允许改（非停
 
 /* 供 ctrl.cpp 设"我现在是什么状态"，cfgCommit 据此判能不能改 */
 void     cfgSetState(uint8_t state);
+
+/* 固化结果码（HR-90451），界面据此区分「被拒」和「没收到」 */
+#define CFG_OK              0
+#define CFG_E_AUTH          1   /* 未登录 / 权限不足 / 令牌无效 */
+#define CFG_E_STATE         2   /* 非停机态 */
+#define CFG_E_MULTI_COLD    3   /* 冷源多选 */
+#define CFG_E_MULTI_HEAT    4   /* 热源多选 */
+#define CFG_E_NONE_COLD     5   /* 冷源一个都没选 */
+#define CFG_E_NONE_HEAT     6   /* 热源一个都没选 */
+#define CFG_E_DIM           7   /* 组态序号非法 */
+#define CFG_E_NVS           8   /* 落盘或读回校验失败 */
+
+uint8_t  cfgLastError();

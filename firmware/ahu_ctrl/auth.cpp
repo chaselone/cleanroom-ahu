@@ -4,7 +4,7 @@
 #include <esp_system.h>
 #include <esp_random.h>
 
-static void authFlush();            /* 前置声明：下面几个函数都要往寄存器区同步 */
+static void authFlush();            /* 前置声明 */
 
 static Preferences prefs;
 static uint8_t  role    = ROLE_NONE;
@@ -13,10 +13,14 @@ static uint16_t remain  = 0;
 static uint32_t pinOp   = 0;
 static uint32_t pinEng  = 0;
 
+static uint8_t  failCnt  = 0;          /* 连续错误令牌/PIN 次数 */
+static uint32_t lockUntil = 0;          /* 锁定截止毫秒 */
+static uint32_t lastDeniedMs = 0;      /* 失败审计节流：避免批量写把 10 条审计环刷满 */
+
 /* 审计环 */
 struct Aud { uint16_t tLow; uint8_t role; uint8_t ev; };
 static Aud aud[AUTH_AUDIT_N];
-static uint8_t audHead = 0;      /* 下一条写入位置 */
+static uint8_t audHead = 0;
 static uint8_t audCnt  = 0;
 
 static uint32_t hashPin(uint16_t pin) {
@@ -27,6 +31,16 @@ static uint32_t hashPin(uint16_t pin) {
   return h;
 }
 
+static bool locked() { return millis() < lockUntil; }
+
+static void failHit() {
+  failCnt++;
+  if (failCnt >= AUTH_FAIL_LOCK_N) {
+    lockUntil = millis() + AUTH_FAIL_LOCK_MS;
+    authAudit(AUD_LOCK, ROLE_NONE);
+  }
+}
+
 void authBegin() {
   prefs.begin("ahu-auth", false);
   pinOp  = prefs.getUInt("pinop", 0);
@@ -34,25 +48,23 @@ void authBegin() {
   if (pinOp == 0)  { pinOp  = hashPin(AUTH_PIN_OP_DEF);  prefs.putUInt("pinop",  pinOp);  }
   if (pinEng == 0) { pinEng = hashPin(AUTH_PIN_ENG_DEF); prefs.putUInt("pineng", pinEng); }
 
-  role = ROLE_NONE; token = 0; remain = 0;
-  mbSetHr(404, 0);   /* HR-90410 登录入口，读回恒 0 */
-  mbSetHr(405, 0);   /* HR-90411 剩余秒 */
+  role = ROLE_NONE; token = 0; remain = 0; failCnt = 0; lockUntil = 0;
+  mbSetHr(404, 0);
+  mbSetHr(405, 0);
   authFlush();
 }
 
-/* 把角色/令牌/剩余秒同步进寄存器区 */
 static void authFlush() {
-  mbSetHr(400, role);                    /* HR-90400 角色 */
-  mbSetHr(401, token);                   /* HR-90401 令牌 */
-  mbSetHr(402, role == ROLE_NONE ? 1 : 0);  /* HR-90402 1 = 锁定 */
-  mbSetHr(405, remain);                  /* HR-90411 剩余秒 */
+  mbSetHr(400, role);
+  mbSetHr(401, token);
+  mbSetHr(402, role == ROLE_NONE ? 1 : 0);
+  mbSetHr(405, remain);
 }
 
 void authPoll() {
   if (role != ROLE_NONE) {
     if (remain > 0) remain--;
     if (remain == 0) {
-      /* 超时：静默降级，记一条审计，方便事后查"谁忘了退出" */
       authAudit(AUD_LOGOUT, role);
       role = ROLE_NONE; token = 0;
     }
@@ -65,6 +77,7 @@ uint16_t authToken()  { return token; }
 uint16_t authRemain() { return remain; }
 
 static void startSession(uint8_t r) {
+  if (role != ROLE_NONE) authAudit(AUD_TAKEOVER, role);   /* 单会话：新登录覆盖旧会话，留痕 */
   token  = (uint16_t)(esp_random() & 0xFFFF);
   while (token == 0) token = (uint16_t)(esp_random() & 0xFFFF);
   role   = r;
@@ -73,9 +86,11 @@ static void startSession(uint8_t r) {
 }
 
 uint8_t authLogin(uint16_t pin) {
+  if (locked()) { authAudit(AUD_LOGIN_FAIL, ROLE_NONE); return ROLE_NONE; }
   uint32_t h = hashPin(pin);
-  if (h == pinEng) { startSession(ROLE_ENG); authAudit(AUD_LOGIN_OK, ROLE_ENG); return ROLE_ENG; }
-  if (h == pinOp)  { startSession(ROLE_OP);  authAudit(AUD_LOGIN_OK, ROLE_OP);  return ROLE_OP;  }
+  if (h == pinEng) { startSession(ROLE_ENG); failCnt = 0; authAudit(AUD_LOGIN_OK, ROLE_ENG); return ROLE_ENG; }
+  if (h == pinOp)  { startSession(ROLE_OP);  failCnt = 0; authAudit(AUD_LOGIN_OK, ROLE_OP);  return ROLE_OP;  }
+  failHit();
   authAudit(AUD_LOGIN_FAIL, ROLE_NONE);
   return ROLE_NONE;
 }
@@ -87,23 +102,31 @@ void authLogout() {
 }
 
 bool authPresentToken(uint16_t t) {
-  if (t == 0) { authLogout(); return false; }
+  if (t == 0) return false;              /* 不再把 0 当登出指令：未授权踢会话就是 DoS */
+  if (locked()) return false;
   if (t == token && role != ROLE_NONE) { remain = AUTH_SESSION_S; return true; }
-  /* 令牌不对：不改现有会话，只记一条，防止有人用错令牌把在线的人踢掉 */
-  authAudit(AUD_DENIED, role);
+  failHit();
   return false;
 }
 
 bool authAllow(uint8_t need) {
-  if (role == ROLE_NONE) { authAudit(AUD_DENIED, ROLE_NONE); return false; }
-  if (role < need)       { authAudit(AUD_DENIED, role);      return false; }
-  remain = AUTH_SESSION_S;   /* 续期 */
+  /* 会话三要素都要在：角色非 0、令牌非 0、剩余时间非 0。
+     原来只判 role，会话已登出但 role 残留时仍可写。 */
+  if (role == ROLE_NONE || token == 0 || remain == 0) {
+    authAuditThrottled(AUD_DENIED, ROLE_NONE);
+    return false;
+  }
+  if (role < need) {
+    authAuditThrottled(AUD_DENIED, role);
+    return false;
+  }
+  remain = AUTH_SESSION_S;
   return true;
 }
 
 bool authSetPin(uint8_t r, uint16_t pin) {
   if (role != ROLE_ENG) return false;
-  if (pin < 1000) return false;            /* 至少 4 位 */
+  if (pin < 1000) return false;
   if (r == ROLE_ENG) { pinEng = hashPin(pin); prefs.putUInt("pineng", pinEng); }
   else if (r == ROLE_OP) { pinOp = hashPin(pin); prefs.putUInt("pinop", pinOp); }
   else return false;
@@ -121,12 +144,9 @@ void authAudit(uint8_t ev, uint8_t r) {
   audHead = (audHead + 1) % AUTH_AUDIT_N;
   if (audCnt < AUTH_AUDIT_N) audCnt++;
 
-  /* 同步到 HR-90430 起，每条 2 字：高字节事件码 + 低字节角色，另一字是秒低 16。
-     0 = 空槽。 */
-  uint8_t i = audHead;   /* 最新一条在 audHead-1 */
   for (uint8_t k = 0; k < AUTH_AUDIT_N; k++) {
     uint8_t idx = (audHead + AUTH_AUDIT_N - 1 - k) % AUTH_AUDIT_N;
-    uint16_t base = 460 + k * 2;                     /* 90460 + k*2 */
+    uint16_t base = 460 + k * 2;
     if (k < audCnt) {
       mbSetHr(base, aud[idx].tLow);
       mbSetHr(base + 1, (uint16_t)((aud[idx].ev << 8) | aud[idx].role));
@@ -135,7 +155,15 @@ void authAudit(uint8_t ev, uint8_t r) {
       mbSetHr(base + 1, 0);
     }
   }
-  (void)i;
+}
+
+/* 失败类审计节流：30 s 内重复被拒只记一条，否则一次批量写会把 10 条环刷满 */
+void authAuditThrottled(uint8_t ev, uint8_t r) {
+  uint32_t now = millis();
+  if (now - lastDeniedMs > 30000) {
+    authAudit(ev, r);
+    lastDeniedMs = now;
+  }
 }
 
 uint8_t authAuditGet(uint8_t i, uint16_t* tLow, uint16_t* roleOut) {

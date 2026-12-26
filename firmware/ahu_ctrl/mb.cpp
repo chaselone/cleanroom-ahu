@@ -145,6 +145,14 @@ static bool specialIsEntry(uint16_t off) {
   return off == 401 || off == 410 || off == 411 || off == 412 || off == 414 || off == 450;
 }
 
+/* 远程写 DO 是否放行：
+   运行中 DO 由状态机独占，远程直写线圈等于绕过全部联锁。只有仿真模式开启时
+   才允许写，且仍需工程师会话。仿真开关本身就要工程师会话才能开。 */
+static bool doRemoteAllowed() {
+  if (!simModeOn()) return false;
+  return authAllow(ROLE_ENG);
+}
+
 /* 特殊入口：返回 true 表示已处理（不需要再走普通写） */
 static bool specialWrite(uint16_t off, uint16_t v) {
   if (off == 401) {                 /* HR-90401 令牌 */
@@ -282,6 +290,7 @@ uint8_t mbHandlePdu(const uint8_t* pdu, uint8_t len, uint8_t* resp) {
       uint16_t val = (pdu[3] << 8) | pdu[4];
       if (addr >= DO_COUNT) return exc(0x02);
       if (val != 0xFF00 && val != 0x0000) return exc(0x03);
+      if (!doRemoteAllowed()) return exc(0x01);
       DO(addr, val == 0xFF00);
       memcpy(resp, pdu, 5);
       return 5;
@@ -310,6 +319,7 @@ uint8_t mbHandlePdu(const uint8_t* pdu, uint8_t len, uint8_t* resp) {
       uint16_t start = (pdu[1] << 8) | pdu[2];
       uint16_t count = (pdu[3] << 8) | pdu[4];
       if (count == 0 || start + count > DO_COUNT) return exc(0x02);
+      if (!doRemoteAllowed()) return exc(0x01);
       for (uint16_t i = 0; i < count; i++)
         DO(start + i, (pdu[6 + i / 8] >> (i % 8)) & 1);
       memcpy(resp, pdu, 5);
@@ -322,13 +332,17 @@ uint8_t mbHandlePdu(const uint8_t* pdu, uint8_t len, uint8_t* resp) {
       uint16_t start = (pdu[1] << 8) | pdu[2];
       uint16_t count = (pdu[3] << 8) | pdu[4];
       if (count == 0) return exc(0x02);
+      /* 整段只鉴权一次：取最高所需角色，避免每个寄存器重复 authAllow 反复续期 */
+      uint8_t need = 0; bool hasReadOnly = false;
       for (uint16_t i = 0; i < count; i++) {
         int o = mapHr(start + i);
         if (o < 0) return exc(0x02);
-        if (needRoleFor((uint16_t)o) == 0xFF && !specialIsEntry((uint16_t)o)) return exc(0x02);
-        if (needRoleFor((uint16_t)o) != 0xFF && !specialIsEntry((uint16_t)o)
-            && !authAllow(needRoleFor((uint16_t)o))) return exc(0x01);
+        uint8_t r = needRoleFor((uint16_t)o);
+        if (r == 0xFF && !specialIsEntry((uint16_t)o)) hasReadOnly = true;
+        if (r != 0xFF && !specialIsEntry((uint16_t)o) && r > need) need = r;
       }
+      if (hasReadOnly) return exc(0x02);
+      if (need && !authAllow(need)) return exc(0x01);
       for (uint16_t i = 0; i < count; i++) {
         uint16_t v = (pdu[6 + i * 2] << 8) | pdu[7 + i * 2];
         onHrWrite(mapHr(start + i), v);
