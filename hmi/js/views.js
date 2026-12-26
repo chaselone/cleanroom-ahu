@@ -43,13 +43,15 @@ const V = {
        SANITIZE : 只能等消毒结束；PURGE 同理
        FAULT    : 只能去报警页复位，启动置灰并说明原因 */
     const M = AHU.mode;
-    const canStart   = M === 'OFF' || M === 'STANDBY';
-    const canStandby = M === 'OFF' || M === 'RUN';
-    const canStop    = M === 'RUN' || M === 'STANDBY';
+    /* 与 app.js 的 allowedFrom() 同表，不各写一套（ds r2-Q3） */
+    const canStart   = allowedFrom(M, 'start');
+    const canStandby = allowedFrom(M, 'standby');
+    const canStop    = allowedFrom(M, 'stop');
     const isFault    = M === 'FAULT';
     const ozFitted   = V.has('ozone', 'yes');
-    const canOzone   = ozFitted && M === 'OFF';
-    const faultTip   = isFault ? '故障未复位：请到「报警」页确认并复位后再启动' : '';
+    const canOzone   = ozFitted && allowedFrom(M, 'ozone');
+    const blk        = startBlockReason();
+    const faultTip   = isFault ? '故障未复位：请到「报警」页确认并复位后再启动' : blk;
     const act = activeAlarms();
     const worst = act.length ? Math.min(...act.map((a) => a.level)) : 0;
     const tempTone = Math.abs(p.supplyTemp - s.temp) > 2 ? 'warn' : 'ok';
@@ -74,7 +76,7 @@ const V = {
         <button class="btn big danger-soft" data-estop>急停<small>软停 · 长按 1 s</small></button>
       </div>
       <div class="season-bar" style="margin-bottom:6px">
-        <span class="season-sp" style="opacity:.8">组态 ${CONFIG_SCHEMA.length} 维：</span>
+        <span class="season-sp" style="opacity:.8">组态 ${CONFIG_SCHEMA.length} 维：</span>${cfgDirty() ? '<span class="season-chip" style="color:#fbbf24;border-color:#7c5a12">草稿未生效</span>' : ''}
         <span class="cfg-chips">${CONFIG_SCHEMA.slice(0, 6).map((d) => { const o = optionOf(d.key, loadConfig()[d.key]); return o ? `<i>${o.label}</i>` : ''; }).join('')}${CONFIG_SCHEMA.length > 6 ? `<i class="more">其余 ${CONFIG_SCHEMA.length - 6} 项见下</i>` : ''}</span>
       </div>
       <div class="season-bar">
@@ -82,7 +84,7 @@ const V = {
         <span class="season-sp">室外 ${p.outdoorTemp.toFixed(1)} ℃ · ${AHU.seasonMode === 'auto' ? '自动判定' : '手动锁定'}</span>
         ${AHU.seasonPending ? `<button class="btn ghost season-confirm" data-season-confirm>建议切换到${seasonName(AHU.seasonPending)} · 确认</button>` : ''}
       </div>
-      <div class="master-hint">${isFault ? '<b style="color:#f87171">故障态：启动已锁定，先去「报警」页复位。</b>' : ''}${isFault ? '<br>' : ''}绿色「启动」= 现在可以按；灰的 = 当前状态下不允许（消毒中、排残中、故障未复位）。<b>消毒只能从「停机」进入</b>，运行中先停机吹扫；排残未完成不能切模式。</div>
+      <div class="master-hint">${isFault ? '<b style="color:#f87171">故障态：启动已锁定，先去「报警」页复位。</b>' : ''}${!isFault && blk ? `<b style="color:#f87171">${blk}</b>` : ''}${isFault || blk ? '<br>' : ''}${isFault ? '<br>' : ''}绿色「启动」= 现在可以按；灰的 = 当前状态下不允许（消毒中、排残中、故障未复位）。<b>消毒只能从「停机」进入</b>，运行中先停机吹扫；排残未完成不能切模式。</div>
     </div>
 
     ${this.processRest()}

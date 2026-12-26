@@ -81,7 +81,9 @@ function renderChrome() {
   const ozppm = AI('ozone');
   const inGas = AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE';
   const stillGas = ozppm == null ? inGas : ozppm >= 0.1;
-  if (inGas || stillGas) {
+  /* 断线时不能因为「不在消毒/排残」就把条藏起来：可能仍有残臭氧，此时必须常驻「浓度未知 · 禁止进入」（ds r2-Q5） */
+  const ozFitted = (loadConfig().ozone === 'yes');
+  if (inGas || stillGas || (ozppm == null && ozFitted)) {
     const closing = AHU.mode === 'SANITIZE' && AHU.ozone.phase === 'closing';
     const mm = String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0');
     const ss = String(AHU.ozone.remain % 60).padStart(2, '0');
@@ -288,14 +290,22 @@ function bindView() {
    1 s 定时器整页重写 innerHTML 会把按下的按钮换掉，click 丢失、长按失效。
    按下置忙（覆盖长按时长），抬手后 300 ms 恢复。 */
 let busyUntil = 0;
+/* ds r2-Q1：抬手必须把忙窗「收回」到 300 ms，不能 Math.max 叠在 4 s 上，
+   否则一次轻点也会让整页停更 4 s；pointerleave 不进解除（手指划过元素就会触发 leave）。 */
 document.addEventListener('pointerdown', () => { busyUntil = Date.now() + 4000; }, true);
-['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) =>
-  document.addEventListener(ev, () => { busyUntil = Math.max(busyUntil, Date.now() + 300); }, true));
+['pointerup', 'pointercancel'].forEach((ev) =>
+  document.addEventListener(ev, () => { busyUntil = Date.now() + 300; }, true));
 function uiBusy() { return Date.now() < busyUntil; }
 
 /* ---- 交互：切模式 ---- */
 function setMode(mode) {
   if (mode === AHU.mode) return;
+  /* 逻辑层与界面同表拦截：FAULT 只允许去报警页复位后再启 */
+  const key = mode === 'RUN' ? 'start' : mode === 'STANDBY' ? 'standby' : mode === 'OFF' ? 'stop' : mode === 'SANITIZE' ? 'ozone' : '';
+  if (key && !allowedFrom(AHU.mode, key) && mode !== 'OFF') {
+    modal('当前状态不允许这一步', `机组在「${{OFF:'停机',RUN:'运行',STANDBY:'值班',SANITIZE:'消毒',PURGE:'排残',FAULT:'故障'}[AHU.mode]}」，不允许切到「${{RUN:'运行',STANDBY:'值班',OFF:'停机',SANITIZE:'消毒'}[mode]}」。<br>${AHU.mode === 'FAULT' ? '先到「报警」页确认并复位全部报警，机组退回停机后再启。' : AHU.mode === 'SANITIZE' || AHU.mode === 'PURGE' ? '等消毒与排残走完、浓度降到 0.1 ppm 以下由系统放行。' : '按当前状态允许的按钮操作。'}`, '知道了', null);
+    return;
+  }
   /* 消毒进行中禁止切模式（L-17）：臭氧发生器还在产气，切走就把残臭氧送进洁净区 */
   if (AHU.mode === 'SANITIZE') {
     modal(AHU.ozone.phase === 'closing' ? '正在关阀密闭，不能切换模式' : '消毒进行中，不能切换模式', `${AHU.ozone.phase === 'closing' ? '三阀正在关闭、风机正在降速，臭氧尚未投入。此时切走会中断密闭过程。' : '臭氧发生器仍在运行，任何模式切换都会把残臭氧送进洁净区或走廊。'}<br>当前浓度 <b>${AHU.pv.ozonePpm.toFixed(2)} ppm</b>，消毒剩余 ${String(Math.floor(AHU.ozone.remain / 60)).padStart(2, '0')}:${String(AHU.ozone.remain % 60).padStart(2, '0')}。<br><br>必须等消毒结束，走完 30 min 排残，浓度降到 0.1 ppm 以下由系统自动放行。`, '知道了', null);

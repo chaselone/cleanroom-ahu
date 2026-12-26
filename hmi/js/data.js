@@ -82,12 +82,21 @@ function AI(k) { return AHU.aiFault[k] ? null : AHU.ai[k]; }
 function raiseAlarm(code, name, level, opts) {
   const o = opts || {};
   const now = new Date().toTimeString().slice(0, 8);
-  /* 去重按 code：仍在成立的就累计次数；已锁存未复位的重新置 active，不再插新条
-     （否则闪断一次就堆一条，报警页会被同一故障刷满 —— 评审 P1-9） */
-  const old = AHU.alarms.find((a) => a.code === code);
+  /* 去重键：默认 code+name —— 同一个 code 可能对应不同事件（E-108 就有"对打判据不完整""风侧对打""热泵禁除湿"三种文案），
+     只按 code 合并会把不同故障揉成一条。聚合型（opts.agg，如 E-304 把多路断线收在一条里）才按 code 覆盖 name。 */
+  /* ds r2-Q2：去重键必须是稳定的事件键（code + 原因枚举），不能拿 name 当键 ——
+     文案一改就会找不到旧条、另起一条，而旧条仍 active，报警条被同一起故障刷屏。
+     opts.key 由调用方给稳定枚举（如 'E-108|air'），没给才退回 name。 */
+  const key = o.key || (code + '|' + name);
+  const same = AHU.alarms.filter((a) => a.code === code);
+  const old = o.agg ? same[0] : same.find((a) => (a.key || (a.code + '|' + a.name)) === key);
   if (old) {
     old.count = (old.count || 1) + 1;
     old.last = now;
+    if (o.agg) {
+      old.detail = o.detail || old.detail;       /* 聚合型：保留当前集合明细，名字跟着它走 */
+      old.name = name;
+    }
     if (old.active) return false;
     old.active = true;
     old.acked = false;
@@ -96,7 +105,7 @@ function raiseAlarm(code, name, level, opts) {
     AHU.alarms.unshift(...AHU.alarms.splice(AHU.alarms.indexOf(old), 1));   /* 提到最前 */
     return true;
   }
-  AHU.alarms.unshift({ code, name, level, time: now, last: now, count: 1,
+  AHU.alarms.unshift({ code, name, key, detail: o.detail, level, time: now, last: now, count: 1,
     acked: false, active: true, latched: o.latched !== false, manual: !!o.manual });
   return true;
 }
@@ -117,6 +126,8 @@ function resetAlarm(code) {
 function resetAllAlarms() {
   AHU.alarms.forEach((a) => { if (!a.active) { a.latched = false; a.acked = true; } });
   AHU.alarms = AHU.alarms.filter((a) => a.active || a.latched);
+  /* ds r2-Q3：FAULT 只有在「报警全清」之后才允许退回停机，否则故障态没有出口 */
+  if (AHU.mode === 'FAULT' && !AHU.alarms.some((a) => a.active)) { AHU.mode = 'OFF'; AHU.ozone.phase = 'idle'; }
 }
 
 
@@ -133,6 +144,26 @@ function resetAllAlarms() {
     }
   });
 })();
+
+/* 只读预判：不弹窗、不动作，仅给按钮算提示（ds r2-Q3「按钮未展示拒因」） */
+function startBlockReason() {
+  if (DI('FD101')) return '消防联动闭合（FD-101），禁止启动';
+  const coilM = AI('coilTemp');
+  if (DI('FRZ101') === false || (coilM != null && coilM < 2)) return '防冻保护动作（盘管 <2 ℃ 或 FRZ-101 断开），禁止启动';
+  if (DI('LS101') === false) return '检修门未关（LS-101 断开），禁止启动';
+  return '';
+}
+
+/* 唯一的模式迁移表：界面按钮与 setMode() 共用同一张，不许各写一套（ds r2-Q3） */
+function allowedFrom(mode, key) {
+  if (mode === 'FAULT') return false;                        /* 故障态只走报警页复位 */
+  if (mode === 'SANITIZE' || mode === 'PURGE') return false;  /* 消毒/排残期间三键全锁 */
+  if (key === 'start') return mode === 'OFF' || mode === 'STANDBY';
+  if (key === 'standby') return mode === 'OFF' || mode === 'RUN';
+  if (key === 'stop') return mode === 'RUN' || mode === 'STANDBY';
+  if (key === 'ozone') return mode === 'OFF';
+  return false;
+}
 
 /* 一个采样周期（1 s）的推演
    这块是假数据，但动力学按真机逻辑走：
@@ -244,10 +275,10 @@ function tickAHU() {
   if (AHU.dualValveTicks >= 60 && Math.abs(AHU.dtslope) < 0.05) {
     if (!aSide || !bSide) {
       /* 三层不齐：不许判对打，只报警提示"判据不完整"，不动阀门 */
-      raiseAlarm('E-108', '冷热对打判据不完整 · 未判（缺冷侧或热侧实测）', 3);
+      raiseAlarm('E-108', '冷热对打判据不完整 · 未判（缺冷侧或热侧实测）', 3, { key: 'E-108|blind' });
     } else {
       out.heatValve = 0; AHU.dehumid = false;
-      raiseAlarm('E-108', '风侧冷热对打 · 已关热侧并退除湿', 2);
+      raiseAlarm('E-108', '风侧冷热对打 · 已关热侧并退除湿', 2, { key: 'E-108|air' });
     }
   } else if (AHU.dualValveTicks < 60) {
     clearAlarmActive('E-108');
@@ -384,7 +415,14 @@ function tickAHU() {
     AHU.ozone.remain = Math.max(0, AHU.ozone.remain - 1);
     /* 换气稀释：C(t) = C0·e^(-Q·t/V)，与当前浓度成正比，而不是固定速率 */
     pv.ozonePpm = Math.max(0, pv.ozonePpm * (1 - 0.055 * (out.vfd / 50)));
-    if (AHU.ozone.remain === 0 && pv.ozonePpm < 0.1) { AHU.mode = 'STANDBY'; AHU.ozone.phase = 'idle'; }
+    /* 解除判据只认实测 AI('ozone')，连续 5 拍（5 s）达标才放行；传感器断线一律不放行（ds r2-Q5）。
+       pv.ozonePpm 只用来画演示趋势，不进解除逻辑。 */
+    const ozM = AI('ozone');
+    if (ozM != null && ozM < 0.1) AHU.ozone.okT = (AHU.ozone.okT || 0) + 1;
+    else AHU.ozone.okT = 0;
+    if (AHU.ozone.remain === 0 && AHU.ozone.okT >= 5) {
+      AHU.mode = 'STANDBY'; AHU.ozone.phase = 'idle'; AHU.ozone.okT = 0;
+    }
   } else {
     AHU.ozone.on = false;
     AHU.ozone.phase = 'idle';
@@ -519,13 +557,17 @@ function evaluateAlarms() {
 
   /* --- E-304 传感器断线：每路 AI 独立判据，断线即输出安全默认，不许沿上次值 --- */
   const AI_KEYS = ['supplyTemp', 'supplyRH', 'returnTemp', 'returnRH', 'coilTemp',
-                   'chwSupply', 'chwReturn', 'hwSupply', 'hwReturn', 'roomDP', 'steamPressure'];
+                   'chwSupply', 'chwReturn', 'hwSupply', 'hwReturn', 'roomDP', 'steamPressure',
+                   'ozone'];   /* ds r2-Q5：臭氧必须进断线监视，否则断线时会被当成 0 ppm 放行 */
   const broken = AI_KEYS.filter((k) => AI(k) == null);
   if (broken.length) {
-    raise('E-304', `传感器断线：${broken.join('/')} · 对应回路已切安全默认`, 2, { manual: true });
+    raise('E-304', `传感器断线：${broken.join('/')} · 对应回路已切安全默认`, 2,
+      { manual: true, agg: true, detail: broken.join('/') });
     /* 冷/热/湿回路断线 → 全部归零，禁止保持 */
-    if (broken.includes('supplyTemp') || broken.includes('coilTemp') || broken.includes('chwReturn')) out_cool() ;
-    if (broken.includes('supplyRH') || broken.includes('coilTemp')) out_humid();
+    /* 臭氧断线只锁门禁、不牵连冷热湿回路（其余回路断线才归零） */
+    const wet = broken.filter((k) => k !== 'ozone');
+    if (wet.includes('supplyTemp') || wet.includes('coilTemp') || wet.includes('chwReturn')) out_cool() ;
+    if (wet.includes('supplyRH') || wet.includes('coilTemp')) out_humid();
   } else {
     clear('E-304');
   }

@@ -803,7 +803,13 @@ function configConflicts(cfg) {
   const out = [];
   const has = (k, v) => cfg[k] === v;
   const oneOf = (k, list) => list.indexOf(cfg[k]) >= 0;
-  const add = (level, text, why) => out.push({ level, text, why });
+  /* ds r2-Q4：凡是牵动安全链（联锁集合、安全 DI/DO、急停/消防/防冻点位分配）的冲突，
+     一律按阻断处理，不能停在「提示」——提示级在工地上等于可忽略。 */
+  const SAFE_WORDS = ['联锁', '急停', '消防', '防冻', '安全', '硬接线', '门禁'];
+  const add = (level, text, why) => {
+    const touch = SAFE_WORDS.some((w) => (text + why).indexOf(w) >= 0);
+    out.push({ level: touch ? 'block' : level, text, why: touch && level !== 'block' ? why + '（牵动安全链，已升为阻断）' : why });
+  };
 
   /* ---------- 阻断级 ---------- */
   if (has('ozone', 'yes') && has('access', 'none'))
