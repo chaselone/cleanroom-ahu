@@ -1,9 +1,9 @@
 /* 应用层：路由、刷新、交互 */
 
 const ROUTES = {
-  overview: { title: '总览', render: () => V.overview() },
-  flow:     { title: '流程与组态', render: () => V.flow() },
-  process:  { title: '机组流程', render: () => V.flow() },
+  overview: { title: '主控', render: () => V.overview() },
+  flow:     { title: '主控', render: () => V.overview() },
+  process:  { title: '主控', render: () => V.overview() },
   climate:  { title: '温湿度', render: () => V.climate(), after: drawClimate },
   airflow:  { title: '风量与压差', render: () => V.airflow(), after: drawAirflow },
   filters:  { title: '过滤器', render: () => V.filters() },
@@ -18,6 +18,13 @@ function route() {
   const key = (location.hash.replace('#/', '') || 'overview').split('?')[0];
   current = ROUTES[key] ? key : 'overview';
   render();
+  /* 主控 / 流程图 / 组态 同屏：区块内平滑跳转，不重载页面 */
+  document.querySelectorAll('[data-jump]').forEach((a) => a.addEventListener('click', (e) => {
+    e.preventDefault();
+    const t = document.querySelector(a.getAttribute('data-jump'));
+    if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
+
   document.querySelectorAll('.nav-item').forEach((el) => {
     el.classList.toggle('active', el.getAttribute('href') === '#/' + current);
   });

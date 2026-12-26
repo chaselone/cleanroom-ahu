@@ -388,3 +388,31 @@ tr:last-child td{border-bottom:none}
   .flow-cfg{grid-template-columns:1fr}
   .fc-right{position:static;max-height:none;overflow:visible}
 }
+
+/* 主控页：组态摘要 chips 与区块内跳转（主控 / 流程图 / 组态 同屏后用） */
+.cfg-chips{display:inline-flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.cfg-chips i{font-style:normal;font-size:11px;padding:2px 7px;border-radius:20px;background:rgba(34,211,238,.1);border:1px solid rgba(34,211,238,.28);color:#a8e6f2}
+a.jump{font-size:11px;color:#22d3ee;text-decoration:none;margin-left:8px;padding:1px 6px;border:1px solid rgba(34,211,238,.3);border-radius:6px}
+a.jump:active{background:rgba(34,211,238,.15)}
+.cfg-chips i.more{background:transparent;border-color:#26333f;color:#7d8b9c}
+
+/* 主控模式键：未启用=暗显（描边灰字，仍可点）/ 当前启用=亮显（实心+发光+「当前」角标）。
+   依赖组态的功能（臭氧）未装配时暗显并标「未装配」，避免现场人误判成能做。 */
+.master-row .btn.mode,.master-row .btn.ozone{
+  background:rgba(255,255,255,.035);border:1px solid #2b3a49;color:#7f92a5;
+  position:relative;transition:background .15s,border-color .15s,color .15s,box-shadow .15s}
+.master-row .btn.mode:active,.master-row .btn.ozone:active{background:rgba(255,255,255,.09)}
+.master-row .btn.mode.run.on{background:linear-gradient(180deg,#05a878,#047857);border-color:#10b981;color:#fff;
+  box-shadow:0 0 0 2px rgba(16,185,129,.16),0 6px 18px rgba(16,185,129,.22)}
+.master-row .btn.mode.standby.on{background:linear-gradient(180deg,#2563eb,#1e3f9e);border-color:#3b82f6;color:#fff;
+  box-shadow:0 0 0 2px rgba(59,130,246,.16),0 6px 18px rgba(59,130,246,.22)}
+.master-row .btn.mode.stop.on{background:linear-gradient(180deg,#55637a,#3a4557);border-color:#7c8ba0;color:#fff;
+  box-shadow:0 0 0 2px rgba(124,139,160,.14),0 6px 18px rgba(0,0,0,.3)}
+.master-row .btn.ozone.ready{background:rgba(139,92,246,.12);border-color:rgba(167,139,250,.45);color:#c4b5fd}
+.master-row .btn.ozone.on{background:linear-gradient(180deg,#8b5cf6,#6d28d9);border-color:#a78bfa;color:#fff;
+  box-shadow:0 0 0 2px rgba(167,139,250,.16),0 6px 18px rgba(139,92,246,.24)}
+.master-row .btn.mode.on::after,.master-row .btn.ozone.on::after{
+  content:'当前';position:absolute;top:-1px;right:-1px;font-size:10px;font-weight:400;letter-spacing:0;
+  padding:2px 7px;border-radius:0 10px 0 8px;background:rgba(255,255,255,.2);color:#fff}
+.master-row .btn.mode:disabled,.master-row .btn.ozone:disabled{opacity:1;cursor:default;filter:none}
+.master-row .btn.ozone:disabled:not(.ready){color:#5d6b79;border-style:dashed;background:rgba(255,255,255,.02)}

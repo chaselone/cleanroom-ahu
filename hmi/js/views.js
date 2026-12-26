@@ -12,7 +12,20 @@ const V = {
     return cfg[key] === val;
   },
 
+  /* 主控与「流程 + 组态」在同一屏：左列主控/流程图/冷热源/报警，右列组态。
+     桌面两列并排，手机自动上下堆叠（.flow-cfg 响应式）。 */
   overview() {
+    return `
+    <div class="flow-cfg">
+      <div class="fc-left">${this.masterLeft()}</div>
+      <div class="fc-right">
+        <div class="fc-tip" id="jump-cfg">改组态，左边流程图与设备卡即时跟着变；选到冲突当场标红；运行中只允许改「可在线」的维度。<a href="#/overview" data-jump="#jump-top" class="jump">↑主控</a></div>
+        ${this.config(true)}
+      </div>
+    </div>`;
+  },
+
+  masterLeft() {
     const p = AHU.pv, s = AHU.sp;
     const act = activeAlarms();
     const worst = act.length ? Math.min(...act.map((a) => a.level)) : 0;
@@ -22,20 +35,23 @@ const V = {
 
     const modeNameCn = { RUN: '运行', STANDBY: '值班', OFF: '停止', SANITIZE: '消毒中', PURGE: '排残中', FAULT: '故障' }[AHU.mode];
     return `
-    <div class="card master">
+    <div class="card master" id="jump-top">
       <div class="card-hd">
         <h2>主控</h2>
-        <span class="sp">当前：<b style="color:var(--cyan)">${modeNameCn}</b></span>
+        <span class="sp">当前：<b style="color:var(--cyan)">${modeNameCn}</b>
+          <a href="#/overview" data-jump="#jump-flow" class="jump">流程图↓</a>
+          <a href="#/overview" data-jump="#jump-cfg" class="jump">组态↓</a></span>
       </div>
       <div class="master-row">
-        <button class="btn big ok" data-mode="RUN" ${AHU.mode === 'RUN' ? 'disabled' : ''}>启动</button>
-        <button class="btn big ghost" data-mode="STANDBY" ${AHU.mode === 'STANDBY' ? 'disabled' : ''}>值班</button>
-        <button class="btn big ghost" data-mode="OFF" ${AHU.mode === 'OFF' ? 'disabled' : ''}>停止</button>
-        ${V.has('ozone', 'yes') ? '<button class="btn big violet" data-mode="SANITIZE">臭氧消毒</button>' : ''}
+        <button class="btn big mode run ${AHU.mode === 'RUN' ? 'on' : ''}" data-mode="RUN" ${AHU.mode === 'RUN' ? 'disabled' : ''}>启动</button>
+        <button class="btn big mode standby ${AHU.mode === 'STANDBY' ? 'on' : ''}" data-mode="STANDBY" ${AHU.mode === 'STANDBY' ? 'disabled' : ''}>值班</button>
+        <button class="btn big mode stop ${AHU.mode === 'OFF' ? 'on' : ''}" data-mode="OFF" ${AHU.mode === 'OFF' ? 'disabled' : ''}>停止</button>
+        <button class="btn big ozone ${V.has('ozone', 'yes') ? 'ready' : ''} ${AHU.mode === 'SANITIZE' ? 'on' : ''}" data-mode="SANITIZE" ${V.has('ozone', 'yes') ? '' : 'disabled'}>臭氧消毒${V.has('ozone', 'yes') ? '' : ' · 未装配'}</button>
         <button class="btn big danger" data-estop>急停</button>
       </div>
       <div class="season-bar" style="margin-bottom:6px">
-        <span class="season-sp" style="opacity:.8">组态：${CONFIG_SCHEMA.slice(0, 3).map((d) => { const o = optionOf(d.key, loadConfig()[d.key]); return o ? o.label : ''; }).join(' / ')}</span>
+        <span class="season-sp" style="opacity:.8">组态 ${CONFIG_SCHEMA.length} 维：</span>
+        <span class="cfg-chips">${CONFIG_SCHEMA.slice(0, 6).map((d) => { const o = optionOf(d.key, loadConfig()[d.key]); return o ? `<i>${o.label}</i>` : ''; }).join('')}${CONFIG_SCHEMA.length > 6 ? `<i class="more">其余 ${CONFIG_SCHEMA.length - 6} 项见下</i>` : ''}</span>
       </div>
       <div class="season-bar">
         <span class="season-chip s-${AHU.season}">${seasonName(AHU.season)}工况</span>
@@ -43,6 +59,11 @@ const V = {
         ${AHU.seasonPending ? `<button class="btn ghost season-confirm" data-season-confirm>建议切换到${seasonName(AHU.seasonPending)} · 确认</button>` : ''}
       </div>
       <div class="master-hint">急停需长按 1 秒（松手取消）；<b>消毒只能从「停止」进入</b>，运行中会要求先停机吹扫；排残未完成不能切模式</div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd" id="jump-flow"><h2>机组流程</h2><span class="sp">PID 风格 · 随工况变化 · <a href="#/overview" data-jump="#jump-top" class="jump">↑主控</a></span></div>
+      ${this.process()}
     </div>
 
     <div class="grid g4 four-kpi">
@@ -128,7 +149,9 @@ const V = {
           </div>`;
         }).join('')}
       </div>
-    </div>`;
+    </div>
+
+    `;
   },
 
   /* ---------- 2 机组流程 ---------- */
@@ -556,16 +579,8 @@ const V = {
   },
 
   /* ---------- 6 流程与组态（同页） ---------- */
-  flow() {
-    return `
-    <div class="flow-cfg">
-      <div class="fc-left">${this.process()}</div>
-      <div class="fc-right">
-        <div class="fc-tip">右侧改组态，左侧流程图与设备卡即时跟着变；选到冲突组合当场标红。</div>
-        ${this.config(true)}
-      </div>
-    </div>`;
-  },
+  /* 旧入口兼容：#/flow 与 #/process 都落到主控页（流程与组态已并入首屏） */
+  flow() { return this.overview(); },
 
   /* ---------- 6.1 机组组态 ---------- */
   config(isCompact) {
