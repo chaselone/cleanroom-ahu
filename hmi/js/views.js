@@ -553,8 +553,21 @@ const V = {
     </div>`;
   },
 
-  /* ---------- 6 机组组态 ---------- */
-  config() {
+  /* ---------- 6 流程与组态（同页） ---------- */
+  flow() {
+    return `
+    <div class="flow-cfg">
+      <div class="fc-left">${this.process()}</div>
+      <div class="fc-right">
+        <div class="fc-tip">右侧改组态，左侧流程图与设备卡即时跟着变；选到冲突组合当场标红。</div>
+        ${this.config(true)}
+      </div>
+    </div>`;
+  },
+
+  /* ---------- 6.1 机组组态 ---------- */
+  config(isCompact) {
+    const compact = isCompact === true;
     const cfg = loadConfig();
     const c = computeConfig(cfg);
 
@@ -621,11 +634,11 @@ const V = {
     return `
     <div class="card">
       <div class="card-hd"><h2>机组组态 · 选型与对接</h2><span class="sp">选定后自动算点位、联锁与通讯</span></div>
-      <div class="note" style="margin-bottom:14px">
+      ${compact ? '' : `<div class="note" style="margin-bottom:14px">
         这台机组是通用平台：冷源、热源、加湿、再热、除湿、风机、通讯都能换。选型不是勾个选项就完，
         <b>每选一项都会同时改变四件事</b>：需要的点位、启用或取消的联锁、通讯对接方式、施工与调试步骤。
         下面全部按当前选择实时计算，改完可一键复制摘要交给施工单位。
-      </div>
+      </div>`}
       <div class="cfg-gate ${stopped ? 'ok' : 'lock'}">
         ${stopped
           ? '当前机组处于 <b>停机</b>，结构性组态可调整。改完需按下方「变更程序」验证后再投入运行。'
@@ -641,6 +654,8 @@ const V = {
       </div>
     </div>
 
+    <details class="cfg-fold" ${compact ? '' : 'open'}>
+      <summary>点位合计 · 联锁增删（当前 ${c.io.total} 点 / ${c.on.length} 条联锁）</summary>
     <div class="grid g3">
       <div class="card">
         <div class="card-hd"><h2>点位合计</h2><span class="sp">按本组态</span></div>
@@ -661,7 +676,10 @@ const V = {
         <div class="note">取消的联锁必须写进验收单，说明"该保护由谁承担"，不能悄悄消失。</div>
       </div>
     </div>
+    </details>
 
+    <details class="cfg-fold" ${compact ? '' : 'open'}>
+      <summary>施工与调试清单 · 通讯对接 · 风险</summary>
     <div class="grid g-2-1">
       <div class="card">
         <div class="card-hd"><h2>施工与调试清单</h2><span class="sp">按维度分组</span></div>
@@ -674,7 +692,10 @@ const V = {
         <ul class="cfg-list risk">${riskList}</ul>
       </div>
     </div>
+    </details>
 
+    <details class="cfg-fold" ${compact ? '' : 'open'}>
+      <summary>组态变更程序（运行中能不能改）</summary>
     <div class="card">
       <div class="card-hd"><h2>组态变更程序</h2><span class="sp">改硬件必须走流程</span></div>
       <table>
@@ -692,6 +713,7 @@ const V = {
       </div>
     </div>
 
+    </details>
     <div class="card">
       <div class="card-hd"><h2>新增点位清单</h2><span class="sp">与本组态对应</span></div>
       <ul class="cfg-list two-col">${c.points.map((x) => `<li>${x}</li>`).join('')}</ul>

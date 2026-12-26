@@ -2,7 +2,8 @@
 
 const ROUTES = {
   overview: { title: '总览', render: () => V.overview() },
-  process:  { title: '机组流程', render: () => V.process() },
+  flow:     { title: '流程与组态', render: () => V.flow() },
+  process:  { title: '机组流程', render: () => V.flow() },
   climate:  { title: '温湿度', render: () => V.climate(), after: drawClimate },
   airflow:  { title: '风量与压差', render: () => V.airflow(), after: drawAirflow },
   filters:  { title: '过滤器', render: () => V.filters() },
